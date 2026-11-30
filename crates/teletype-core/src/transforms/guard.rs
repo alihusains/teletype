@@ -16,7 +16,14 @@
 //! dependency.
 //!
 //! A hallucination guard rejects output that is substantially longer than
-//! the input or contains a long phrase absent from the input.
+//! the input, and a fact check (`fact_check.rs`) rejects output that invents
+//! a number, a name or a clause, or drops a negation. The fact check compares
+//! content words after normalising contractions and inflection, so ordinary
+//! rewording (tense fixes, reordered clauses) is not a hallucination.
+//!
+//! Plain capitalised words are protected as names only mid-sentence (or when
+//! the same word is also capitalised mid-sentence elsewhere): ASR sentence
+//! case ("Just", "Also") is not a name, and the model may drop it.
 
 // ── Protected span collection ────────────────────────────────────────────────
 
@@ -58,6 +65,17 @@ pub fn collect_protected(
         lexicon.insert(t.to_lowercase());
     }
 
+    // Words written capitalised somewhere mid-sentence are names. A
+    // sentence-initial capitalised word is only a name when the same word is
+    // also capitalised mid-sentence; otherwise it is ordinary sentence case
+    // ("Just", "Also", "Maybe") and the model may drop or reword it.
+    let mid_sentence_caps: std::collections::HashSet<String> = words
+        .iter()
+        .enumerate()
+        .filter(|&(i, w)| !is_sentence_initial(&words, i) && is_capitalised_word(w))
+        .map(|(_, w)| bare_lower(w))
+        .collect();
+
     for (i, w) in words.iter().enumerate() {
         // Keep URL/email/code characters inside the token; strip everything
         // else (quotes, parentheses, terminal punctuation).
@@ -69,11 +87,15 @@ pub fn collect_protected(
         }
         let lower = bare.to_lowercase();
 
+        let is_name = is_capitalised_word(bare)
+            && (!is_sentence_initial(&words, i) || mid_sentence_caps.contains(&bare_lower(w)));
+
         let is_protected = lexicon.contains(&lower)
             || is_number(bare)
             || is_url(bare)
             || is_email(bare)
-            || is_code_identifier(bare);
+            || is_code_identifier(bare)
+            || is_name;
 
         if is_protected {
             spans.push(ProtectedSpan {
@@ -136,6 +158,35 @@ fn is_email(w: &str) -> bool {
     domain.contains('.')
 }
 
+/// True when word `i` starts a sentence: the first word, or the word after
+/// one ending in terminal punctuation or a colon, or a word opening a quote.
+pub(crate) fn is_sentence_initial(words: &[&str], i: usize) -> bool {
+    if i == 0 || words[i].starts_with(['"', '\u{201C}', '\'', '\u{2018}', '(']) {
+        return true;
+    }
+    let prev = words[i - 1].trim_end_matches(['"', '\u{201D}', '\'', '\u{2019}', ')']);
+    prev.ends_with(['.', '!', '?', ':', '\u{2026}']) || is_list_marker(words[i - 1])
+}
+
+/// True for a list marker token such as `-`, `•`, `1.` or `2)`.
+pub(crate) fn is_list_marker(w: &str) -> bool {
+    if matches!(w, "-" | "*" | "\u{2022}") {
+        return true;
+    }
+    let digits = w.trim_end_matches(['.', ')']);
+    digits.len() < w.len()
+        && (1..=2).contains(&digits.len())
+        && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// A capitalised word of length >= 4 (first letter uppercase): covers
+/// single-hump names ("Siobhan"), product names ("Kubernetes") and
+/// capitalised day names. Length >= 4 avoids flagging short words like "Ok".
+fn is_capitalised_word(w: &str) -> bool {
+    let bare = w.trim_matches(|c: char| !c.is_alphanumeric());
+    bare.len() >= 4 && bare.chars().next().is_some_and(|c| c.is_uppercase())
+}
+
 /// True when the token looks like a code identifier:
 /// - `snake_case` (≥ 2 segments joined by `_`)
 /// - `CamelCase` (≥ 2 humps)
@@ -156,14 +207,21 @@ fn is_code_identifier(w: &str) -> bool {
             return true;
         }
     }
-    // Capitalized word (starts uppercase, length ≥ 4): covers CamelCase
-    // ("CherryPick"), single-hump ("Siobhan"), and all-lowercase-after-first
-    // ("Kubernetes"). Length ≥ 4 avoids flagging short words like "Ok".
-    if w.len() >= 4 && w.chars().next().is_some_and(|c| c.is_uppercase()) {
+    // CamelCase: an uppercase letter after the first character with a
+    // lowercase letter before it ("CherryPick", "iPhone"). Plain capitalised
+    // words are names, handled by `is_capitalised_word` with the
+    // sentence-initial rule in `collect_protected`.
+    let chars: Vec<char> = w.chars().collect();
+    if chars
+        .windows(2)
+        .any(|p| p[0].is_lowercase() && p[1].is_uppercase())
+    {
         return true;
     }
     // ALL_CAPS: ≥ 2 chars, all alphabetic uppercase.
-    if w.len() >= 2 && w.chars().all(|c| c.is_ascii_uppercase()) {
+    // Trailing sentence punctuation ("GPU.") does not hide an acronym.
+    let caps = w.trim_matches(|c: char| !c.is_alphanumeric());
+    if caps.len() >= 2 && caps.chars().all(|c| c.is_ascii_uppercase()) {
         return true;
     }
     false
@@ -248,63 +306,6 @@ fn is_too_long(input_words: usize, polished_words: usize) -> bool {
     polished_words > (input_words as f32 * 1.3 + 5.0) as usize
 }
 
-/// Greeting words excluded from the hallucination-phrase check.
-const GREETINGS: &[&str] = &["hello", "hi", "hey"];
-
-/// List-marker tokens excluded from the hallucination-phrase check.
-const LIST_MARKERS: &[&str] = &["-", "•", "•", "1.", "2.", "3.", "4.", "5."];
-
-/// Checks whether a sequence of > 6 consecutive words in `polished` is absent
-/// from `input` (case-insensitive, punctuation-stripped).
-fn has_hallucinated_phrase(input: &[&str], polished: &[&str]) -> bool {
-    if polished.len() <= 6 {
-        return false;
-    }
-    // Build a set of input words (lowercased, punctuation-stripped).
-    let input_set: std::collections::HashSet<String> = input
-        .iter()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .collect();
-
-    // Sliding window of 7 consecutive words in polished.
-    let window = 7;
-    if polished.len() < window {
-        return false;
-    }
-    for start in 0..=(polished.len() - window) {
-        let slice = &polished[start..start + window];
-        // Exclude list markers and greetings from the window.
-        let content: Vec<&str> = slice
-            .iter()
-            .filter(|w| {
-                let bare = w
-                    .trim_matches(|c: char| !c.is_alphanumeric())
-                    .to_lowercase();
-                !LIST_MARKERS.contains(*w) && !GREETINGS.contains(&bare.as_str())
-            })
-            .copied()
-            .collect();
-        if content.len() < 6 {
-            continue;
-        }
-        // If ALL content words in the window are absent from input, it is a
-        // hallucinated phrase.
-        let all_absent = content.iter().all(|w| {
-            let bare = w
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase();
-            !input_set.contains(&bare)
-        });
-        if all_absent {
-            return true;
-        }
-    }
-    false
-}
-
 /// Restores protected tokens in the polished text, or rejects the output.
 ///
 /// `input` is the original (rules-only) text. `polished` is the model output.
@@ -325,19 +326,46 @@ pub fn restore_or_reject(input: &str, polished: &str, protected: &[ProtectedSpan
         };
     }
 
-    // Hallucination guard: long absent phrase.
-    if has_hallucinated_phrase(&input_words, &polished_words) {
-        return GuardResult::Reject {
-            reason: "hallucination: phrase absent from input".into(),
-        };
-    }
+    let restored = if protected.is_empty() {
+        polished.to_string()
+    } else {
+        match restore_protected(&input_words, &polished_words, protected) {
+            Ok(text) => text,
+            Err(reason) => return GuardResult::Reject { reason },
+        }
+    };
 
-    if protected.is_empty() {
-        return GuardResult::Accept(polished.to_string());
+    // Fact check on the restored text: invented numbers, names, clauses or
+    // a dropped negation reject; ordinary rewording passes.
+    if let Some(reason) = super::fact_check::unsupported_fact(input, &restored) {
+        return GuardResult::Reject { reason };
     }
+    GuardResult::Accept(restored)
+}
 
+/// True when the polished output still carries `word` (any case, anywhere)
+/// at least as often as the input's protected spans need it. A protected
+/// token that was only re-cased or moved by a clause reorder is present,
+/// not removed.
+fn present_elsewhere(word: &str, polished: &[&str], protected: &[ProtectedSpan]) -> bool {
+    let key = bare_lower(word);
+    let needed = protected
+        .iter()
+        .filter(|s| bare_lower(&s.word) == key)
+        .count();
+    let have = polished.iter().filter(|w| bare_lower(w) == key).count();
+    have >= needed.max(1)
+}
+
+/// Restores changed protected tokens in place; `Err` when one was removed or
+/// too many were changed.
+fn restore_protected(
+    input_words: &[&str],
+    polished_words: &[&str],
+    protected: &[ProtectedSpan],
+) -> Result<String, String> {
     // LCS diff: map polished tokens back to input indices.
-    let (_lcs_len, matched) = lcs_word_diff(&input_words, &polished_words);
+    let (_lcs_len, matched) = lcs_word_diff(input_words, polished_words);
 
     // For each protected span, find the polished token that maps to it.
     // A protected token is "changed" when an unmatched polished token sits
@@ -419,25 +447,23 @@ pub fn restore_or_reject(input: &str, polished: &str, protected: &[ProtectedSpan
                         }
                     }
                 }
-                if !substituted {
+                if !substituted && !present_elsewhere(&span.word, polished_words, protected) {
                     // Removed: reject. The polished output has no word at
                     // this position, so there is nothing safe to restore
                     // into; reinserting was tried and could duplicate the
                     // word or steal an adjacent insertion. Rejecting returns
                     // the rules-only input, which still contains the
                     // protected token exactly.
-                    return GuardResult::Reject {
-                        reason: format!("protected token removed: {}", span.word),
-                    };
+                    return Err(format!("protected token removed: {}", span.word));
                 }
             }
         }
     }
 
     if changes > MAX_PROTECTED_CHANGES {
-        return GuardResult::Reject {
-            reason: format!("protected: {changes} tokens changed > {MAX_PROTECTED_CHANGES}"),
-        };
+        return Err(format!(
+            "protected: {changes} tokens changed > {MAX_PROTECTED_CHANGES}"
+        ));
     }
 
     if changes > 0 {
@@ -447,7 +473,7 @@ pub fn restore_or_reject(input: &str, polished: &str, protected: &[ProtectedSpan
         );
     }
 
-    GuardResult::Accept(restored.join(" "))
+    Ok(restored.join(" "))
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -851,6 +877,192 @@ mod tests {
         let (lcs, matched) = lcs_word_diff(&[], &["a", "b"]);
         assert_eq!(lcs, 0);
         assert_eq!(matched, vec![None, None]);
+    }
+
+    // ── False-rejection regressions (synthetic, live shape) ─────────────────
+    //
+    // Live traces: 22 to 36 s dictations (about 60 words) fell back to raw
+    // text with `guard: protected token removed: Just` and
+    // `guard: hallucination: phrase absent from input`. The texts below are
+    // synthetic equivalents of the same shape, not the owner's words.
+
+    fn guard(input: &str, polished: &str) -> GuardResult {
+        let protected = collect_protected(input, &[], &[]);
+        restore_or_reject(input, polished, &protected)
+    }
+
+    fn assert_accepts(input: &str, polished: &str) -> String {
+        match guard(input, polished) {
+            GuardResult::Accept(text) => text,
+            other => panic!("legitimate rewording must be accepted, got {other:?}"),
+        }
+    }
+
+    fn assert_rejects(input: &str, polished: &str) -> String {
+        match guard(input, polished) {
+            GuardResult::Reject { reason } => reason,
+            GuardResult::Accept(text) => panic!("must reject, got accepted output: {text:?}"),
+        }
+    }
+
+    /// 60-word spoken paragraph, ASR-capitalised, two sentences start with
+    /// "Just" and others with "So" / "Also". The model drops the fillers.
+    const LONG_JUST_INPUT: &str = "Just wanted to give you a quick update on the \
+        migration. So um we finished the first batch yesterday and the second batch \
+        is going to run tonight. Also I think we should probably move the review to \
+        Thursday because the lead is out on Wednesday. Just let me know if that works \
+        for you and I will update the calendar invite.";
+    const LONG_JUST_POLISHED: &str = "I wanted to give you a quick update on the \
+        migration. We finished the first batch yesterday, and the second batch will \
+        run tonight. I think we should move the review to Thursday because the lead is \
+        out on Wednesday. Let me know if that works for you, and I will update the \
+        calendar invite.";
+
+    #[test]
+    fn sentence_initial_capitalised_filler_is_not_protected() {
+        let spans = collect_protected(LONG_JUST_INPUT, &[], &[]);
+        let words: Vec<&str> = spans.iter().map(|s| s.word.as_str()).collect();
+        for filler in ["Just", "So", "Also"] {
+            assert!(
+                !words.contains(&filler),
+                "sentence-initial {filler:?} must not be protected: {words:?}"
+            );
+        }
+        // Mid-sentence capitalised words keep their protection.
+        assert!(words.contains(&"Thursday"), "{words:?}");
+        assert!(words.contains(&"Wednesday."), "{words:?}");
+    }
+
+    #[test]
+    fn long_dictation_dropping_sentence_initial_just_is_accepted() {
+        let text = assert_accepts(LONG_JUST_INPUT, LONG_JUST_POLISHED);
+        assert!(
+            text.contains("Thursday") && text.contains("Wednesday"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn sentence_initial_word_that_is_also_a_mid_sentence_name_stays_protected() {
+        // "Will" is capitalised mid-sentence, so it is a name: the
+        // sentence-initial occurrence keeps its protection too.
+        let input = "So I asked Will about the budget. Will said the numbers look fine.";
+        let spans = collect_protected(input, &[], &[]);
+        let count = spans
+            .iter()
+            .filter(|s| bare_lower(&s.word) == "will")
+            .count();
+        assert_eq!(count, 2, "{spans:?}");
+        let reason = assert_rejects(input, "I asked about the budget. They said it looks fine.");
+        assert!(reason.contains("Will"), "{reason}");
+    }
+
+    #[test]
+    fn re_cased_and_reordered_protected_name_is_not_removed() {
+        // The name moves to the front of the sentence (clause reorder). It is
+        // still present, so it was not removed.
+        let input = "we moved the cache to Postgres last week because it kept timing out";
+        let polished = "Because it kept timing out, we moved the cache to postgres last week.";
+        assert_accepts(input, polished);
+        let input2 = "the deploy finished fine but Priya still has to sign off on it";
+        let polished2 = "Priya still has to sign off, but the deploy finished fine.";
+        assert_accepts(input2, polished2);
+    }
+
+    /// Contractions, tense fix and a reworded quantity ("another few days" to
+    /// "several more days") give a 7-word polished window with no input word
+    /// in it, which the old whole-phrase check rejected.
+    #[test]
+    fn long_rewording_with_contractions_and_tense_is_not_a_hallucination() {
+        let input = "ok so quick update on the launch um we're kinda behind cause the \
+            vendor's shipment got stuck at customs and honestly it's gonna take another \
+            few days so let's push the announcement to next week and i'll ping marketing \
+            today so they've got time to redo the banners and stuff before then";
+        let polished = "Quick update on the launch: we are slightly behind because the \
+            vendor's shipment got stuck at customs. Honestly, I expect it will need \
+            several more days, so let's push the announcement to next week. I will ping \
+            marketing today so they have time to redo the banners before then.";
+        assert_accepts(input, polished);
+    }
+
+    #[test]
+    fn tense_fix_and_clause_reorder_is_accepted() {
+        let input = "so um yesterday we finish the first batch and the team is happy with \
+            it but the second batch is gonna run tonight because the servers are busy \
+            during the day and i think we should tell the client that the report comes \
+            on friday not thursday";
+        let polished = "We finished the first batch yesterday, and the team was happy with \
+            it. Because the servers are busy during the day, the second batch will run \
+            tonight. I think we should tell the client that the report will come on \
+            Friday, not Thursday.";
+        assert_accepts(input, polished);
+    }
+
+    // ── Negative tests: the guard must still protect facts ──────────────────
+
+    #[test]
+    fn changed_number_in_long_paragraph_never_survives() {
+        let input = "so the invoice from the vendor came in at 450 dollars and i think we \
+            should pay it this week because they gave us a discount last time";
+        let polished = "The invoice from the vendor came in at 540 dollars. I think we \
+            should pay it this week because they gave us a discount last time.";
+        match guard(input, polished) {
+            GuardResult::Accept(text) => {
+                assert!(text.contains("450") && !text.contains("540"), "{text}")
+            }
+            GuardResult::Reject { .. } => {}
+        }
+    }
+
+    #[test]
+    fn invented_number_rejects() {
+        let input = "we have a few servers in the east region and they are all healthy";
+        let reason = assert_rejects(
+            input,
+            "We have 3 servers in the east region, and they are all healthy.",
+        );
+        assert!(reason.contains("number"), "{reason}");
+    }
+
+    #[test]
+    fn invented_name_rejects() {
+        let input = "can you send the deck to the client before the meeting tomorrow";
+        let reason = assert_rejects(
+            input,
+            "Can you send the deck to Marcus before the meeting tomorrow?",
+        );
+        assert!(reason.contains("Marcus"), "{reason}");
+    }
+
+    #[test]
+    fn dropped_negation_rejects() {
+        let input = "we should not deploy on friday because half the team is away";
+        let reason = assert_rejects(
+            input,
+            "We should deploy on Friday because half the team is away.",
+        );
+        assert!(reason.contains("negation"), "{reason}");
+        // A contraction keeps the negation and is fine.
+        assert_accepts(
+            input,
+            "We shouldn't deploy on Friday because half the team is away.",
+        );
+    }
+
+    #[test]
+    fn stuttered_negation_collapsed_once_is_accepted() {
+        let input = "i do not i do not want to move the meeting";
+        assert_accepts(input, "I do not want to move the meeting.");
+    }
+
+    #[test]
+    fn added_fact_sentence_rejects() {
+        let input = "we shipped the release this morning";
+        let reason = assert_rejects(
+            input,
+            "We shipped the release this morning. All customers have confirmed the upgrade.",
+        );
+        assert!(reason.contains("hallucination"), "{reason}");
     }
 
     #[test]
