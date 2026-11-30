@@ -191,13 +191,13 @@
   gap: 6px;
   min-width: 0;
   padding: 10px 12px;
-  border-left: 2px solid var(--border);
+  border: 1px solid var(--border);
   background: var(--surface-2);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  border-radius: var(--radius-xs);
   transition: border-color var(--dur-fast) var(--ease);
 }
 .tt-style-sample[data-previewing="true"] {
-  border-left-color: var(--border-strong);
+  border-color: var(--border-strong);
 }
 .tt-style-sample-said,
 .tt-style-sample-out-row {
