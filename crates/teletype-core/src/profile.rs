@@ -91,7 +91,7 @@ impl PolishProfile {
     pub fn instruction_line(self) -> Option<&'static str> {
         match self {
             Self::Clean => Some("[Profile: Clean] Fix only errors. Do not reword, reorder, or restructure. Keep every word that is not a filler, false start, or retracted phrase."),
-            Self::Natural => Some("[Profile: Natural] Understand what the speaker means and write it the way they would have typed it: remove fillers, fix grammar and verb tense, reword unclear phrasing, reorder for readability, and add paragraphs or a list where the speech implies one. Keep the speaker's tone. Never invent facts, names or numbers."),
+            Self::Natural => Some("[Profile: Natural] Understand what the speaker means and write it the way they would have typed it: remove fillers, fix grammar and verb tense, reword unclear phrasing, reorder for readability, and add paragraphs where the topic changes; use a list only when the speaker counts off items or asks for one. Keep the speaker's tone. Never invent facts, names or numbers."),
             Self::Structured => Some("[Profile: Structured] Produce a sendable message. Lead with the point; group related ideas; use short paragraphs; use bullets only if the speaker enumerates. Keep every fact. Do not add a greeting or sign-off unless dictated."),
             Self::Transform | Self::Off => None,
         }
@@ -644,6 +644,19 @@ mod tests {
             application_type: app_type,
             ..Default::default()
         }
+    }
+
+    /// Live bug 2026-11-30: "add paragraphs or a list where the speech
+    /// implies one" let a small model read every multi-sentence take as a
+    /// list. Lists need an explicit enumeration.
+    #[test]
+    fn natural_line_asks_for_lists_only_on_explicit_enumeration() {
+        let line = PolishProfile::Natural.instruction_line().unwrap();
+        assert!(!line.contains("where the speech implies one"), "{line}");
+        assert!(
+            line.contains("a list only when the speaker counts off items"),
+            "{line}"
+        );
     }
 
     #[test]

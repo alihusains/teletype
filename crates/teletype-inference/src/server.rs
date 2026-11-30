@@ -661,7 +661,7 @@ impl ServerProvider {
                 // saw `data: [DONE]` is complete; anything else is a server
                 // that died mid-response and the partial text must not be
                 // returned as a successful rewrite (BUG-014).
-                return finish_stream(full, sse.done());
+                return finish_stream(full, sse.done(), sse.stopped_at_length());
             }
             if Instant::now() >= deadline {
                 return Err(format!(
@@ -677,15 +677,24 @@ impl ServerProvider {
                 break;
             }
         }
-        Ok(full)
+        finish_stream(full, true, sse.stopped_at_length())
     }
 }
 
 /// Post-loop decision for `chat_stream` (BUG-014): a stream that ended
 /// without `data: [DONE]` is a server death mid-response, and its partial
 /// text must surface as an error, not a successful but truncated rewrite.
-fn finish_stream(full: String, done: bool) -> Result<String, String> {
-    if done {
+///
+/// A stream that finished with `finish_reason: "length"` is the same kind of
+/// partial rewrite (the model hit `max_tokens`), and is rejected exactly as
+/// the non-streaming [`ServerProvider::chat_inner`] rejects it.
+fn finish_stream(full: String, done: bool, stopped_at_length: bool) -> Result<String, String> {
+    if done && stopped_at_length {
+        Err(format!(
+            "llama-server stopped at max_tokens (truncated output: {} chars)",
+            full.chars().count()
+        ))
+    } else if done {
         Ok(full)
     } else {
         Err(format!(
@@ -780,6 +789,9 @@ fn read_to_eof(stream: &mut TcpStream) -> String {
 pub struct SseFrameParser {
     pending: Vec<u8>,
     done: bool,
+    /// True once a frame carried `finish_reason: "length"`: the model hit
+    /// `max_tokens` and the text is a cut-off rewrite, not a finished one.
+    stopped_at_length: bool,
 }
 
 impl SseFrameParser {
@@ -787,6 +799,7 @@ impl SseFrameParser {
         Self {
             pending: Vec::new(),
             done: false,
+            stopped_at_length: false,
         }
     }
 
@@ -822,6 +835,9 @@ impl SseFrameParser {
                     return deltas;
                 }
                 if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                    if value["choices"][0]["finish_reason"].as_str() == Some("length") {
+                        self.stopped_at_length = true;
+                    }
                     if let Some(content) = value["choices"][0]["delta"]["content"].as_str() {
                         if !content.is_empty() {
                             deltas.push(content.to_string());
@@ -835,6 +851,11 @@ impl SseFrameParser {
 
     fn done(&self) -> bool {
         self.done
+    }
+
+    /// True when the stream reported `finish_reason: "length"`.
+    pub fn stopped_at_length(&self) -> bool {
+        self.stopped_at_length
     }
 }
 
@@ -1665,9 +1686,37 @@ int main(int argc, char **argv) {
         assert!(p.done());
     }
 
+    /// Live probe 2026-11-30 (Qwen3.5-2B, repetitive 58-word take): the
+    /// model looped until the 264-token cap and the stream ended with
+    /// `finish_reason: "length"` then `[DONE]`. The non-streaming path
+    /// rejects that; the streaming path returned the cut text as a success
+    /// and the validator had to guess. The parser must record the stop.
+    #[test]
+    fn sse_parser_records_a_length_finish() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"- I am writing\"},\"finish_reason\":null}]}\n\n\
+                    data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n\
+                    data: [DONE]\n\n";
+        let mut p = SseFrameParser::new();
+        assert_eq!(p.push(body.as_bytes()), vec!["- I am writing"]);
+        assert!(p.done());
+        assert!(p.stopped_at_length());
+
+        let natural =
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let mut p = SseFrameParser::new();
+        p.push(natural.as_bytes());
+        assert!(!p.stopped_at_length());
+    }
+
+    #[test]
+    fn finish_stream_rejects_a_length_stop() {
+        let err = finish_stream("- I am writing".into(), true, true).unwrap_err();
+        assert!(err.contains("max_tokens"), "got: {err}");
+    }
+
     #[test]
     fn finish_stream_rejects_eof_before_done() {
-        let err = finish_stream("Hel".into(), false).unwrap_err();
+        let err = finish_stream("Hel".into(), false, false).unwrap_err();
         assert!(
             err.contains("[DONE]"),
             "the error must name the missing [DONE] marker, got: {err}"
@@ -1680,7 +1729,7 @@ int main(int argc, char **argv) {
 
     #[test]
     fn finish_stream_accepts_done() {
-        assert_eq!(finish_stream("Hello".into(), true).unwrap(), "Hello");
+        assert_eq!(finish_stream("Hello".into(), true, false).unwrap(), "Hello");
     }
 
     /// BUG-014: a server that sends one complete `data:` frame and then closes

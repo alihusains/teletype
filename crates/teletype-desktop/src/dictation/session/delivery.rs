@@ -373,11 +373,19 @@ impl Session {
                         }
                         _ => {
                             let policy = mode.apply(&policy, app_id.as_deref().unwrap_or(""));
-                            delivery::deliver(&final_text, app_id.as_deref(), &policy, &io)
+                            delivery::deliver_for(
+                                &final_text,
+                                app_id.as_deref(),
+                                app_type,
+                                &policy,
+                                &io,
+                            )
                         }
                     }
                 }
-                None => delivery::deliver(&final_text, app_id.as_deref(), &policy, &io),
+                None => {
+                    delivery::deliver_for(&final_text, app_id.as_deref(), app_type, &policy, &io)
+                }
             };
             // Map outcomes onto existing UI/trace behaviour.
             let delivery_held = matches!(outcome, DeliveryOutcome::HeldForPasteLast);
@@ -455,11 +463,19 @@ impl Session {
                     );
                     crate::tray::show_skip(&app, &format!("Not pasted: {reason}"));
                 }
-                DeliveryOutcome::ClipboardOnly => {
-                    // F-16 / F-19: the text is on the clipboard. Tell the
-                    // user to press the paste shortcut.
-                    let msg = format!("Copied. Press {paste_shortcut_label} to paste.");
-                    crate::log_entry(crate::LogLevel::Info, "inject: clipboard only");
+                DeliveryOutcome::ClipboardOnly { paste_fired } => {
+                    // F-16 / F-19: the text is on the clipboard (kept, not
+                    // restored). When the paste key fired the take may
+                    // already be in the app, so the message says the paste
+                    // ran but is unconfirmed instead of a bare "press paste".
+                    let msg = delivery::clipboard_only_message(*paste_fired, paste_shortcut_label);
+                    crate::log_entry(
+                        crate::LogLevel::Info,
+                        format!(
+                            "inject: clipboard only (paste_fired={paste_fired}, {} chars)",
+                            final_text.chars().count()
+                        ),
+                    );
                     let Some(app) = self.app().cloned() else {
                         return;
                     };
@@ -499,7 +515,7 @@ impl Session {
                 DeliveryOutcome::SetValue => "setvalue".to_string(),
                 DeliveryOutcome::HeldForPasteLast => "hold".to_string(),
                 DeliveryOutcome::Refused { reason } => format!("refused({reason})"),
-                DeliveryOutcome::ClipboardOnly => "clipboard(kept)".to_string(),
+                DeliveryOutcome::ClipboardOnly { .. } => "clipboard(kept)".to_string(),
                 DeliveryOutcome::AccessibilityDenied => "clipboard(kept,ax-denied)".to_string(),
             };
             self.e2e_set_delivery(session, &delivery_label);

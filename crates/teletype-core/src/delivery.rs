@@ -185,6 +185,34 @@ const VERIFY_GRACE: Duration = Duration::from_millis(400);
 /// field would match almost anything), so verification is skipped and the
 /// paste is treated as unverified.
 const MIN_VERIFY_LEN: usize = 4;
+/// How long to wait after the paste key before restoring the clipboard when
+/// the field's read-back is not trusted (terminals) and verification is
+/// skipped. The target reads the pasteboard asynchronously after the key
+/// event; a restore that wins that race makes the target paste the user's
+/// OLD copy. Verification used to provide this gap implicitly (the first
+/// pass plus the grace re-poll, `VERIFY_TIMEOUT + VERIFY_GRACE`), so the
+/// settle wait keeps exactly that timing.
+const PASTE_SETTLE: Duration = Duration::from_millis(550);
+
+/// The user-facing message for [`DeliveryOutcome::ClipboardOnly`].
+///
+/// `paste_fired` is the outcome's own flag. When the paste key fired, the
+/// text may well be in the app already, so the message says the paste ran
+/// and was only unconfirmed: telling the user to paste again without saying
+/// so invites a double paste. When the key never fired, nothing landed and
+/// the plain instruction is the honest one. Either way the dictation is the
+/// clipboard's current contents (the cascade skips the restore for this
+/// outcome), so the named shortcut pastes the take.
+pub fn clipboard_only_message(paste_fired: bool, paste_shortcut_label: &str) -> String {
+    if paste_fired {
+        format!(
+            "Pasted, but Teletype could not confirm it. If it is missing, press {paste_shortcut_label}; your text is on the clipboard."
+        )
+    } else {
+        format!("Copied. Press {paste_shortcut_label} to paste.")
+    }
+}
+
 /// A snapshot whose parts total more than this many bytes is too big to
 /// restore reliably; skip the snapshot and replace the clipboard instead.
 const SNAPSHOT_SIZE_LIMIT: usize = 50 * 1024 * 1024;
@@ -206,13 +234,19 @@ pub enum DeliveryOutcome {
     HeldForPasteLast,
     /// Refused before any side effect (secure field, policy refusal).
     Refused { reason: String },
-    /// The paste could not run, so the text was left on the clipboard as a
-    /// kept write (not restored afterwards) and the caller is told to press
-    /// the paste shortcut. Used for non-secure refusals (no writable focus)
-    /// and for inconclusive paste verification (F-19): in both cases the
-    /// text is on the clipboard right now, and the user's own copy was put
-    /// back before the write. Secure fields never reach this outcome.
-    ClipboardOnly,
+    /// The text was left on the clipboard as a kept write (not restored
+    /// afterwards) and the caller tells the user how to paste it. Secure
+    /// fields never reach this outcome.
+    ///
+    /// `paste_fired: false`: the paste could not run at all (the optimistic
+    /// path's keystroke was not sent), so nothing landed.
+    ///
+    /// `paste_fired: true`: inconclusive verification (F-19). The paste key
+    /// DID fire into a field whose read-back is trusted, but the text never
+    /// showed up there. It may still have landed, so the caller's message
+    /// must say the paste ran but is unconfirmed (see
+    /// [`clipboard_only_message`]), never a bare "press paste".
+    ClipboardOnly { paste_fired: bool },
     /// Accessibility is not trusted, so the paste shortcut cannot be sent
     /// reliably. The text was left on the clipboard as a kept write, same as
     /// [`ClipboardOnly`], and the caller's message must name the cause.
@@ -379,6 +413,12 @@ pub struct DeliveryPolicy {
     rules: std::collections::BTreeMap<String, DeliveryMode>,
     /// What unknown apps get.
     default_mode: DeliveryMode,
+    /// Exact ids whose focused-field read-back must not be used to judge a
+    /// paste (`trust_readback = false`). Kept apart from `rules` so a mode
+    /// override (the e2e hook) never drops an app's read-back flag.
+    untrusted_readback: std::collections::BTreeSet<String>,
+    /// `trust_readback` for apps without a rule.
+    default_trusts_readback: bool,
 }
 
 impl DeliveryPolicy {
@@ -407,20 +447,33 @@ impl DeliveryPolicy {
         #[derive(serde::Deserialize)]
         struct Rule {
             mode: String,
+            #[serde(default)]
+            trust_readback: Option<bool>,
         }
         let table: Table = toml::from_str(toml).map_err(|e| format!("delivery_policy: {e}"))?;
+        let default_trusts_readback = table
+            .default
+            .as_ref()
+            .and_then(|r| r.trust_readback)
+            .unwrap_or(true);
         let default_mode = table
             .default
             .map(|r| DeliveryMode::parse(&r.mode))
             .transpose()?;
         let default_mode = default_mode.unwrap_or(DeliveryMode::PasteVerify);
         let mut rules = std::collections::BTreeMap::new();
+        let mut untrusted_readback = std::collections::BTreeSet::new();
         for (id, rule) in table.apps {
+            if !rule.trust_readback.unwrap_or(default_trusts_readback) {
+                untrusted_readback.insert(id.clone());
+            }
             rules.insert(id, DeliveryMode::parse(&rule.mode)?);
         }
         Ok(Self {
             rules,
             default_mode,
+            untrusted_readback,
+            default_trusts_readback,
         })
     }
 
@@ -436,8 +489,29 @@ impl DeliveryPolicy {
                 Self {
                     rules: std::collections::BTreeMap::new(),
                     default_mode: DeliveryMode::PasteVerify,
+                    untrusted_readback: std::collections::BTreeSet::new(),
+                    default_trusts_readback: true,
                 }
             }
+        }
+    }
+
+    /// Whether the focused field's read-back is a trustworthy signal that a
+    /// paste landed in this app.
+    ///
+    /// Never for a terminal ([`AppType::Terminal`](crate::context::AppType::Terminal)),
+    /// whatever the table says: a terminal emulator's focused AX element is
+    /// a readable text area that does not hold the pasted text (xterm.js's
+    /// hidden helper textarea is cleared after every input), so a
+    /// containment check reports a landed paste as missing. Otherwise the
+    /// app's `trust_readback` flag decides, defaulting to `true`.
+    pub fn trusts_readback(&self, app_id: Option<&str>, app_type: crate::context::AppType) -> bool {
+        if matches!(app_type, crate::context::AppType::Terminal) {
+            return false;
+        }
+        match app_id {
+            Some(id) if self.rules.contains_key(id) => !self.untrusted_readback.contains(id),
+            _ => self.default_trusts_readback,
         }
     }
 
@@ -463,6 +537,8 @@ impl DeliveryPolicy {
         Self {
             rules,
             default_mode: default_mode.unwrap_or(self.default_mode),
+            untrusted_readback: self.untrusted_readback.clone(),
+            default_trusts_readback: self.default_trusts_readback,
         }
     }
 
@@ -473,6 +549,8 @@ impl DeliveryPolicy {
         Self {
             rules: self.rules.clone(),
             default_mode: mode,
+            untrusted_readback: self.untrusted_readback.clone(),
+            default_trusts_readback: self.default_trusts_readback,
         }
     }
 }
@@ -526,14 +604,35 @@ fn forced_app() -> Option<&'static str> {
     });
     v.as_deref()
 }
+/// Deliver `text` into the focused app, following `policy` for `app_id`,
+/// for an app of unknown type. Same as [`deliver_for`] with
+/// [`AppType::Unknown`](crate::context::AppType::Unknown): only the policy
+/// table decides whether the field read-back is trusted.
+pub fn deliver(
+    text: &str,
+    app_id: Option<&str>,
+    policy: &DeliveryPolicy,
+    io: &DeliveryIo,
+) -> DeliveryOutcome {
+    deliver_for(text, app_id, crate::context::AppType::Unknown, policy, io)
+}
+
 /// Deliver `text` into the focused app, following `policy` for `app_id`.
+///
+/// `app_type` is the take's classified app type. It matters for one
+/// decision: whether the focused field's read-back may judge the paste
+/// ([`DeliveryPolicy::trusts_readback`]). For an app whose read-back is not
+/// trusted (every terminal), the paste key fires, the cascade waits
+/// `PASTE_SETTLE`, and the outcome is `PastedUnverified` without reading
+/// the field back.
 ///
 /// See the module docs for the cascade order. This function does the whole
 /// job — no caller-side clipboard juggling; the snapshot/restore lives here
 /// and runs exactly once per call.
-pub fn deliver(
+pub fn deliver_for(
     text: &str,
     app_id: Option<&str>,
+    app_type: crate::context::AppType,
     policy: &DeliveryPolicy,
     io: &DeliveryIo,
 ) -> DeliveryOutcome {
@@ -657,16 +756,18 @@ pub fn deliver(
                     }
                     true
                 });
-                let (outcome, count_after_our_write) = match paste_and_verify(text, io) {
-                    (Some(outcome), count) => (outcome, count),
-                    // F-19: `paste_and_verify` now returns `None` only when
-                    // the clipboard write itself failed (no clipboard at
-                    // all), in which case the typed / set-value routes are
-                    // the only remaining options. An inconclusive
-                    // verification is a `Some(ClipboardOnly)` above and
-                    // never reaches here.
-                    (None, count) => (fallback(text, io), count),
-                };
+                let trust_readback = policy.trusts_readback(app_id, app_type);
+                let (outcome, count_after_our_write) =
+                    match paste_and_verify(text, io, trust_readback) {
+                        (Some(outcome), count) => (outcome, count),
+                        // F-19: `paste_and_verify` now returns `None` only when
+                        // the clipboard write itself failed (no clipboard at
+                        // all), in which case the typed / set-value routes are
+                        // the only remaining options. An inconclusive
+                        // verification is a `Some(ClipboardOnly)` above and
+                        // never reaches here.
+                        (None, count) => (fallback(text, io), count),
+                    };
                 // F-18: restore exactly once, on every outcome of the
                 // clipboard path, but only if the clipboard still holds our
                 // write. A `None` snapshot means "we could not read it, do
@@ -680,7 +781,17 @@ pub fn deliver(
                 // overwrite their copy, so skip. A `None` count (platform
                 // without a change count) restores unconditionally, the old
                 // behaviour.
-                if let Some(snap) = &snapshot {
+                //
+                // ClipboardOnly after a fired paste is the one exception: the
+                // caller tells the user to press the paste shortcut, so the
+                // dictation must stay the clipboard's current contents (a
+                // kept write, like `keep_on_clipboard`). Restoring here
+                // would make that shortcut paste the user's previous copy.
+                let keep_dictation = matches!(
+                    outcome,
+                    DeliveryOutcome::ClipboardOnly { paste_fired: true }
+                );
+                if let Some(snap) = snapshot.as_ref().filter(|_| !keep_dictation) {
                     let still_ours = match count_after_our_write {
                         Some(ours) => io.clipboard.change_count().is_none_or(|now| now == ours),
                         None => true,
@@ -739,7 +850,7 @@ fn keep_on_clipboard(text: &str, io: &DeliveryIo, trusted: bool) -> DeliveryOutc
         };
     }
     if trusted {
-        DeliveryOutcome::ClipboardOnly
+        DeliveryOutcome::ClipboardOnly { paste_fired: false }
     } else {
         DeliveryOutcome::AccessibilityDenied
     }
@@ -829,7 +940,17 @@ fn snapshot_size(snap: &ClipboardSnapshot) -> usize {
 ///   grace re-poll: the paste may genuinely not have landed. The outcome
 ///   is `ClipboardOnly`: the text stays on the clipboard as a kept write
 ///   and the caller tells the user to press the paste shortcut.
-fn paste_and_verify(text: &str, io: &DeliveryIo) -> (Option<DeliveryOutcome>, Option<u64>) {
+///
+/// `trust_readback: false` (terminals, see
+/// [`DeliveryPolicy::trusts_readback`]): the field is never read back. Once
+/// the paste key fires the cascade waits `PASTE_SETTLE` (so the clipboard
+/// restore cannot race the target's pasteboard read) and reports
+/// `PastedUnverified`.
+fn paste_and_verify(
+    text: &str,
+    io: &DeliveryIo,
+    trust_readback: bool,
+) -> (Option<DeliveryOutcome>, Option<u64>) {
     if io.clipboard.set_text(text).is_err() {
         // No clipboard at all: the paste key would paste the user's old
         // clipboard, which is worse than nothing. Fall through.
@@ -855,6 +976,19 @@ fn paste_and_verify(text: &str, io: &DeliveryIo) -> (Option<DeliveryOutcome>, Op
         // the only remaining options. If those also fail, the cascade holds
         // the text.
         return (None, count_after_our_write);
+    }
+
+    if !trust_readback {
+        // A terminal's focused field reads as a readable text area that
+        // never holds the pasted text, so containment would call every
+        // landed paste missing (the owner's "long takes do not paste": each
+        // ended as ClipboardOnly). The keystroke fired; report the quiet
+        // unverified paste after the settle wait. F-19: no second copy.
+        std::thread::sleep(PASTE_SETTLE);
+        return (
+            Some(DeliveryOutcome::PastedUnverified),
+            count_after_our_write,
+        );
     }
 
     let verified = verify_paste(text, io);
@@ -892,7 +1026,10 @@ fn paste_and_verify(text: &str, io: &DeliveryIo) -> (Option<DeliveryOutcome>, Op
     } else if verify_paste_grace(text, io) {
         (Some(DeliveryOutcome::PastedVerified), count_after_our_write)
     } else {
-        (Some(DeliveryOutcome::ClipboardOnly), count_after_our_write)
+        (
+            Some(DeliveryOutcome::ClipboardOnly { paste_fired: true }),
+            count_after_our_write,
+        )
     }
 }
 
@@ -1759,7 +1896,7 @@ mod tests {
         let outcome = deliver("hello world", None, &policy, &io);
         assert_eq!(
             outcome,
-            DeliveryOutcome::ClipboardOnly,
+            DeliveryOutcome::ClipboardOnly { paste_fired: true },
             "a readable field that never shows the text is the suspicious case"
         );
         assert_eq!(
@@ -1903,7 +2040,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            DeliveryOutcome::ClipboardOnly,
+            DeliveryOutcome::ClipboardOnly { paste_fired: false },
             "a failed keystroke falls back to the clipboard-kept path"
         );
         assert!(
@@ -2066,7 +2203,10 @@ mod tests {
         let outcome = deliver("hello world", None, &policy, &io);
         // The paste was inconclusive (field readable but text missing), so
         // the cascade stops with the text on the clipboard.
-        assert_eq!(outcome, DeliveryOutcome::ClipboardOnly);
+        assert_eq!(
+            outcome,
+            DeliveryOutcome::ClipboardOnly { paste_fired: true }
+        );
         assert_eq!(
             type_calls.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -2302,7 +2442,7 @@ mode = "setvalue"
         // case, so the cascade stops with the text on the clipboard.
         assert_eq!(
             outcome,
-            DeliveryOutcome::ClipboardOnly,
+            DeliveryOutcome::ClipboardOnly { paste_fired: true },
             "a readable field that never shows the text stops at the clipboard"
         );
     }
@@ -2385,9 +2525,13 @@ mode = "bogus"
     #[test]
     fn clipboard_restore_called_once_on_success() {
         // A successful paste_verify path must restore the snapshot exactly
-        // once, even though the cascade touched the clipboard.
+        // once, even though the cascade touched the clipboard. The field
+        // shows the text, so this is the verified (successful) paste; a
+        // readable field without the text is ClipboardOnly, which keeps the
+        // dictation on the clipboard instead (see
+        // non_terminal_readable_field_missing_text_is_clipboard_only_with_text_kept).
         let (io, _field, (_set, _type_calls, _clip, restore), _typed) = make_io(
-            "",
+            "hello world",
             false,
             true,
             true,
@@ -2397,7 +2541,8 @@ mode = "bogus"
             None,
         );
         let policy = default_policy();
-        let _ = deliver("hello world", None, &policy, &io);
+        let outcome = deliver("hello world", None, &policy, &io);
+        assert_eq!(outcome, DeliveryOutcome::PastedVerified);
         assert_eq!(
             restore.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -2584,5 +2729,329 @@ mode = "bogus"
         let policy = default_policy();
         let outcome = deliver("hello world", None, &policy, &io);
         assert_eq!(outcome, DeliveryOutcome::PastedVerified);
+    }
+
+    // -- Read-back trust (terminals) ---------------------------------------
+    //
+    // A terminal emulator's focused AX element (xterm.js's hidden helper
+    // textarea in Terax, the screen view in Terminal.app / iTerm2) is a
+    // readable text field that never contains the pasted text: xterm.js
+    // clears the helper after each input. Before the fix, every verifiable
+    // take into such an app ended as ClipboardOnly ("Copied. Press Cmd+V")
+    // although the paste key had fired.
+
+    /// A long dictation, well over `MIN_VERIFY_LEN` (64 words).
+    const LONG_TAKE: &str = "so the plan for today is to finish the delivery fix first then \
+        run the whole test suite on the desktop crate and after that we look at the \
+        streaming committer because long takes are the ones that matter most to people \
+        who actually speak for a minute or two and expect every single word to land in \
+        the terminal without having to press anything again at all okay";
+
+    #[test]
+    fn terminal_readable_field_never_containing_text_reports_pasted_unverified() {
+        // The owner's Terax case: AppType::Terminal, the field is readable
+        // but never shows the text, the paste key fires. The paste landed
+        // as far as anything can tell, so the outcome is the quiet
+        // PastedUnverified, never ClipboardOnly, and no second copy runs.
+        let (mut io, _field, (set_calls, type_calls, clip_set, restore), _typed) = make_io(
+            "", // xterm.js helper textarea: readable, always empty
+            false,
+            true,
+            true,
+            true,
+            Some(snap_with_text("user's old copy")),
+            true,
+            None,
+        );
+        let paste_calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = paste_calls.clone();
+        io.paste_key = Box::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        });
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("app.crynta.terax"),
+            crate::context::AppType::Terminal,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(
+            paste_calls.load(SeqCst),
+            1,
+            "the paste key fires exactly once"
+        );
+        assert_eq!(clip_set.load(SeqCst), 1, "the clipboard is written once");
+        assert_eq!(type_calls.load(SeqCst), 0, "F-19: never type a second copy");
+        assert_eq!(set_calls.load(SeqCst), 0, "F-19: never set a second copy");
+        assert_eq!(
+            restore.load(SeqCst),
+            1,
+            "restore rules unchanged: the user's copy comes back once"
+        );
+    }
+
+    #[test]
+    fn terminal_type_alone_distrusts_readback_for_an_unlisted_app() {
+        // A terminal the policy table has never heard of is still a
+        // terminal: the app type alone switches read-back verification off.
+        let (io, ..) = make_io(
+            "some unrelated prompt text",
+            false,
+            true,
+            true,
+            true,
+            Some(snap_with_text("user's old copy")),
+            true,
+            None,
+        );
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("com.example.UnknownTerminal"),
+            crate::context::AppType::Terminal,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+    }
+
+    #[test]
+    fn policy_trust_readback_false_distrusts_readback_for_a_non_terminal_type() {
+        // Data-driven: a listed app with `trust_readback = false` skips
+        // verification even when the context classifier did not call it a
+        // terminal (Terax has been seen classified both ways).
+        let (io, ..) = make_io(
+            "",
+            false,
+            true,
+            true,
+            true,
+            Some(snap_with_text("user's old copy")),
+            true,
+            None,
+        );
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("app.crynta.terax"),
+            crate::context::AppType::Unknown,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+    }
+
+    #[test]
+    fn terminal_paste_waits_before_restoring_the_clipboard() {
+        // Skipping verification must not shorten the gap between the paste
+        // key and the clipboard restore: the target reads the pasteboard
+        // asynchronously, and a restore that wins the race pastes the
+        // user's OLD copy. The settle wait keeps today's timing.
+        struct TimedClipboard {
+            restored_at: Arc<Mutex<Option<Instant>>>,
+        }
+        impl ClipboardIo for TimedClipboard {
+            fn set_text(&self, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn snapshot(&self) -> Option<ClipboardSnapshot> {
+                Some(snap_with_text("user's old copy"))
+            }
+            fn restore(&self, _snapshot: &ClipboardSnapshot) {
+                *self.restored_at.lock().unwrap() = Some(Instant::now());
+            }
+        }
+        let (mut io, ..) = make_io("", false, true, true, true, None, true, None);
+        let restored_at = Arc::new(Mutex::new(None));
+        let pasted_at = Arc::new(Mutex::new(None));
+        io.clipboard = Box::new(TimedClipboard {
+            restored_at: restored_at.clone(),
+        });
+        let pasted = pasted_at.clone();
+        io.paste_key = Box::new(move || {
+            *pasted.lock().unwrap() = Some(Instant::now());
+            true
+        });
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("app.crynta.terax"),
+            crate::context::AppType::Terminal,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+        let pasted = pasted_at.lock().unwrap().expect("paste key fired");
+        let restored = restored_at.lock().unwrap().expect("clipboard restored");
+        assert!(
+            restored.duration_since(pasted) >= PASTE_SETTLE,
+            "restore ran {:?} after the paste, before the settle wait",
+            restored.duration_since(pasted)
+        );
+    }
+
+    #[test]
+    fn non_terminal_readable_field_missing_text_is_clipboard_only_with_text_kept() {
+        // Every other app keeps today's verdict: a readable field that never
+        // shows the text is ClipboardOnly. The paste key DID fire, so the
+        // outcome says so, and the dictation stays on the clipboard (no
+        // restore) so the honest message "press Cmd+V" pastes the take,
+        // not the user's previous copy.
+        let (io, _field, (_set, type_calls, _clip, restore), _typed) = make_io(
+            "something else entirely",
+            false,
+            true,
+            true,
+            true,
+            Some(snap_with_text("user's old copy")),
+            true,
+            None,
+        );
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("com.apple.TextEdit"),
+            crate::context::AppType::Document,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(
+            outcome,
+            DeliveryOutcome::ClipboardOnly { paste_fired: true }
+        );
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(type_calls.load(SeqCst), 0, "F-19: never type a second copy");
+        assert_eq!(
+            restore.load(SeqCst),
+            0,
+            "the dictation must stay on the clipboard for the manual paste"
+        );
+    }
+
+    #[test]
+    fn non_terminal_short_text_unchanged_pasted_unverified() {
+        let (io, ..) = make_io(
+            "",
+            false,
+            true,
+            true,
+            true,
+            Some(snap_with_text("user's old copy")),
+            true,
+            None,
+        );
+        let outcome = deliver_for(
+            "hey",
+            Some("com.apple.TextEdit"),
+            crate::context::AppType::Document,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+    }
+
+    #[test]
+    fn terminal_short_text_unchanged_pasted_unverified() {
+        let (io, ..) = make_io("", false, true, true, true, None, true, None);
+        let outcome = deliver_for(
+            "ls",
+            Some("app.crynta.terax"),
+            crate::context::AppType::Terminal,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+    }
+
+    #[test]
+    fn terminal_verified_paste_still_needs_no_readback() {
+        // Even when a terminal field happens to show the text, the verdict
+        // is PastedUnverified: the read-back is not consulted at all, so
+        // it can neither confirm nor deny.
+        let (io, ..) = make_io(LONG_TAKE, false, true, true, true, None, true, None);
+        let outcome = deliver_for(
+            LONG_TAKE,
+            Some("com.apple.Terminal"),
+            crate::context::AppType::Terminal,
+            &default_policy(),
+            &io,
+        );
+        assert_eq!(outcome, DeliveryOutcome::PastedUnverified);
+    }
+
+    #[test]
+    fn keystroke_not_sent_clipboard_only_reports_paste_not_fired() {
+        // The optimistic path's keystroke failed: nothing was pasted, so the
+        // outcome must not claim a paste fired.
+        let (mut io, ..) = make_io("", false, true, true, false, None, true, None);
+        io.field = Box::new(TestField {
+            text: Arc::new(Mutex::new(String::new())),
+            secure: false,
+            set_ok: true,
+            writable_focus: false,
+            url_field: false,
+            readable: true,
+            set_calls: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        });
+        let outcome = deliver("hello world", None, &default_policy(), &io);
+        assert_eq!(
+            outcome,
+            DeliveryOutcome::ClipboardOnly { paste_fired: false }
+        );
+    }
+
+    #[test]
+    fn policy_trust_readback_parses_and_defaults_to_true() {
+        let toml = r#"
+[default]
+mode = "paste_verify"
+
+["com.example.Term"]
+mode = "paste_verify"
+trust_readback = false
+
+["com.example.Editor"]
+mode = "paste_verify"
+"#;
+        let policy = DeliveryPolicy::parse(toml).unwrap();
+        use crate::context::AppType;
+        assert!(!policy.trusts_readback(Some("com.example.Term"), AppType::Unknown));
+        assert!(policy.trusts_readback(Some("com.example.Editor"), AppType::Document));
+        assert!(policy.trusts_readback(Some("com.unknown.App"), AppType::Unknown));
+        assert!(policy.trusts_readback(None, AppType::Unknown));
+        assert!(!policy.trusts_readback(Some("com.example.Editor"), AppType::Terminal));
+        assert!(!policy.trusts_readback(None, AppType::Terminal));
+        // An e2e override of the mode keeps the app's read-back flag.
+        let overridden = policy.with_override("com.example.Term", DeliveryMode::PasteVerify, None);
+        assert!(!overridden.trusts_readback(Some("com.example.Term"), AppType::Unknown));
+    }
+
+    #[test]
+    fn policy_builtin_distrusts_readback_for_listed_terminals() {
+        let policy = DeliveryPolicy::builtin();
+        use crate::context::AppType;
+        for id in [
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "app.crynta.terax",
+        ] {
+            assert!(!policy.trusts_readback(Some(id), AppType::Unknown), "{id}");
+        }
+        for id in ["com.microsoft.Word", "com.microsoft.VSCode"] {
+            assert!(policy.trusts_readback(Some(id), AppType::Unknown), "{id}");
+        }
+    }
+
+    #[test]
+    fn clipboard_only_message_is_honest_about_a_fired_paste() {
+        let fired = clipboard_only_message(true, "Cmd+V");
+        assert_eq!(
+            fired,
+            "Pasted, but Teletype could not confirm it. If it is missing, press Cmd+V; your text is on the clipboard."
+        );
+        let not_fired = clipboard_only_message(false, "Ctrl+V");
+        assert_eq!(not_fired, "Copied. Press Ctrl+V to paste.");
+        for m in [fired, not_fired] {
+            assert!(!m.contains('\u{2014}'), "no em dash in {m:?}");
+        }
     }
 }

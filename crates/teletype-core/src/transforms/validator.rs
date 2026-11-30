@@ -68,7 +68,9 @@ impl std::fmt::Display for Failure {
             Failure::Preamble => write!(f, "model added a preamble"),
             Failure::MarkdownFence => write!(f, "model wrapped output in markdown"),
             Failure::MassivelyExpanded => write!(f, "model expanded the text excessively"),
-            Failure::Truncated => write!(f, "model returned a truncated fragment"),
+            Failure::Truncated => {
+                write!(f, "the model's answer was much shorter than what you said")
+            }
             Failure::LanguageDrift => write!(f, "model output drifted to a different script"),
             Failure::OffTopic => write!(f, "model returned unrelated text"),
             Failure::TooMuchChange => write!(f, "model rewrote too much of the text"),
@@ -374,7 +376,7 @@ fn validate_with_off_topic_floor(
     // Truncation floor: a substantial input that came back a fifth of its
     // size is a token-cap fragment, not a real transform. The reference app
     // uses the same 1/5 ratio with the same 80-char input threshold.
-    if input.len() >= MIN_INPUT_FOR_TRUNCATION_CHECK && cleaned.len() * 5 < input.len() {
+    if is_truncated(cleaned, input) {
         return ValidatedOutput::Fallback(input.to_string(), Some(Failure::Truncated));
     }
 
@@ -408,6 +410,67 @@ fn validate_with_off_topic_floor(
 
     let _ = (prompt, transform);
     ValidatedOutput::Transformed(cleaned.to_string())
+}
+
+/// The truncation floor, measured against what the speaker said rather than
+/// how many times they said it.
+///
+/// Live shape (2026-11-30, Qwen3.5-2B): a 281-char take of the same few
+/// questions repeated, plus one word said seven times. The model collapsed
+/// the repeats and stopped on its own after 16 tokens (the cap was 281), and
+/// the raw 1/5 floor called that a token-cap fragment. A real token-cap cut
+/// is caught upstream by `finish_reason: "length"`; this floor is the
+/// backstop, so it compares against [`informative_len`] instead.
+fn is_truncated(cleaned: &str, input: &str) -> bool {
+    let said = informative_len(input);
+    said >= MIN_INPUT_FOR_TRUNCATION_CHECK && cleaned.len() * 5 < said
+}
+
+/// Longest repeated phrase (in words) collapsed by [`informative_len`].
+const MAX_REPEAT_NGRAM: usize = 3;
+
+/// Length of `s` with repetition removed: each sentence's words lowercased,
+/// immediately repeated words and short phrases collapsed ("very very very
+/// much" -> "very much", "very much very much" -> "very much"), and repeated
+/// sentences counted once. Text without repetition keeps its length minus
+/// punctuation, so the floor is unchanged for ordinary dictation.
+fn informative_len(s: &str) -> usize {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut total = 0usize;
+    for sentence in s.split(['.', '?', '!', '\n']) {
+        let collapsed = collapse_repeats(words(sentence));
+        if collapsed.is_empty() {
+            continue;
+        }
+        let key = collapsed.join(" ");
+        if seen.insert(key.clone()) {
+            // +1 for the sentence break the split consumed.
+            total += key.len() + 1;
+        }
+    }
+    total.saturating_sub(1)
+}
+
+/// Collapses immediately repeated n-grams (n = 1..=[`MAX_REPEAT_NGRAM`])
+/// until nothing changes.
+fn collapse_repeats(mut ws: Vec<String>) -> Vec<String> {
+    loop {
+        let before = ws.len();
+        for n in 1..=MAX_REPEAT_NGRAM {
+            let mut out: Vec<String> = Vec::with_capacity(ws.len());
+            for w in ws {
+                out.push(w);
+                let len = out.len();
+                if len >= 2 * n && out[len - n..] == out[len - 2 * n..len - n] {
+                    out.truncate(len - n);
+                }
+            }
+            ws = out;
+        }
+        if ws.len() == before {
+            return ws;
+        }
+    }
 }
 
 /// Content words the check below should look for, ignoring AutoText
@@ -874,6 +937,54 @@ mod tests {
             out,
             ValidatedOutput::Fallback(_, Some(Failure::Truncated))
         ));
+    }
+
+    /// Live shape (2026-11-30, 22.7 s take, Qwen3.5-2B): a long take that is
+    /// mostly repetition (the same short questions over and over, one word
+    /// said seven times). The model collapsed the repeats and stopped
+    /// naturally after 16 tokens with a 281-token cap, and the 1/5 length
+    /// floor rejected it as a token-cap fragment. The floor must measure
+    /// what was said, not how many times it was said.
+    #[test]
+    fn accepts_collapsed_repetition_on_long_repetitive_input() {
+        let input = "Okay okay what is this? What is that? Where is it? What is this? Where is it? Where is it? What is that? What is that? Where is it? It is it? It is it? It is it. Mango Mango Mango Mango Mango I like this fruit very very much very very very very very very very much";
+        assert!(input.len() >= 250, "the live shape was a long take");
+        let output = "Where is it? I like this fruit very much.";
+        assert!(output.len() * 5 < input.len(), "the old floor fired here");
+        let out = validate_editor(output, input, &transform(), &prompt(input));
+        assert!(
+            matches!(out, ValidatedOutput::Transformed(_)),
+            "collapsing repetition is a valid edit, got {out:?}"
+        );
+    }
+
+    /// The repetition allowance must not let a real fragment through: a
+    /// repetitive take whose answer is a few words of one sentence is still
+    /// a truncation.
+    #[test]
+    fn still_rejects_fragment_of_repetitive_input() {
+        let input = "Okay okay what is this? What is that? Where is it? What is this? Where is it? Where is it? We should move the launch review to Thursday because the build is not signed yet and legal has not approved the copy. Mango Mango Mango I like this fruit very very much";
+        let out = validate_editor("What is this?", input, &transform(), &prompt(input));
+        assert!(matches!(
+            out,
+            ValidatedOutput::Fallback(_, Some(Failure::Truncated))
+        ));
+    }
+
+    #[test]
+    fn informative_len_ignores_repetition_but_not_content() {
+        let plain = "The quarterly financial report needs to go to the board before Monday.";
+        // Non-repetitive text keeps (almost) its full length.
+        assert!(informative_len(plain) * 10 >= plain.len() * 9);
+        // Repeated words, repeated phrases and repeated sentences count once.
+        assert_eq!(
+            informative_len("very very very much. Where is it? Where is it?"),
+            informative_len("very much. Where is it?")
+        );
+        assert_eq!(
+            informative_len("very much very much very much"),
+            informative_len("very much")
+        );
     }
 
     #[test]

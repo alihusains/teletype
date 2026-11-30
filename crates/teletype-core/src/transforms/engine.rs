@@ -54,7 +54,9 @@ impl std::fmt::Display for SkipReason {
             SkipReason::NoModelLoaded => write!(f, "No model loaded"),
             SkipReason::ModelLoadFailed => write!(f, "Model load failed"),
             SkipReason::InferenceError { detail } => write!(f, "Inference error: {detail}"),
-            SkipReason::ValidationRejected { kind } => write!(f, "Polish rejected: {kind}"),
+            SkipReason::ValidationRejected { kind } => {
+                write!(f, "Polish skipped, your text was kept as dictated: {kind}")
+            }
             SkipReason::TooShort => write!(f, "Too short to polish"),
             SkipReason::ContextOverflow => write!(f, "Input too large for model context"),
             SkipReason::GateSkip { detail } => write!(f, "Polish gate: {detail}"),
@@ -825,10 +827,17 @@ fn run_single_chunk(
         match run_result {
             Ok(cleaned) => {
                 let cleaned = if is_qwen2b_polish {
-                    let shaped = if ctx.s1_control.structure == S1Structure::Prose {
-                        prose_from_bullets(&cleaned)
+                    // A list comes from the speaker, not from the setting:
+                    // `[Structure: lists]` only permits one. The live 2B
+                    // bulleted every multi-sentence take and put a leading
+                    // "- " on single requests (2026-11-30), so the shape is
+                    // enforced here instead of trusted to the model.
+                    let lists_wanted = ctx.s1_control.structure == S1Structure::Lists
+                        && super::list_shape::has_list_intent(protected_input);
+                    let shaped = if lists_wanted {
+                        super::list_shape::apply_list_style(&cleaned, ctx.list_style)
                     } else {
-                        cleaned
+                        super::list_shape::strip_stray_dash_markers(&prose_from_bullets(&cleaned))
                     };
                     capitalize_leads(&shaped)
                 } else if is_qwen08_polish {
@@ -1050,6 +1059,16 @@ fn run_single_chunk(
         "builtin-polish" | "builtin-professional"
     ) {
         outcome.text = format_spoken_lists(&outcome.text);
+        // A stray leading "- " (or one glued after a sentence end) on a
+        // take the speaker never enumerated is a model slip, not a list.
+        if outcome.transformed && !super::list_shape::has_list_intent(protected_input) {
+            outcome.text = super::list_shape::strip_stray_markers_outside_lists(&outcome.text);
+        }
+        // Lists render in the marker the user chose. The spoken-list pass
+        // and the editor prompts both emit "- ", so numbered is applied here.
+        if ctx.list_style == super::ListStyle::Numbered {
+            outcome.text = super::list_shape::apply_list_style(&outcome.text, ctx.list_style);
+        }
     }
     // Every polish output passes through this one deterministic sanitation
     // step, so no seam in the chain can hand the user doubled punctuation

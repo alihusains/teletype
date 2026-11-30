@@ -147,7 +147,7 @@ Edit the transcript. Do all five:\n\
 1. Make it more concise: tighten the wording but never delete a fact, name, date, time, source or recipient.\n\
 2. Reword for clarity: fix grammar, punctuation, capitalization, verb tense and subject-verb agreement (I has -> I have, she don't -> she doesn't, yesterday we go -> yesterday we went). Change only the word that is wrong, never the speaker's meaning.\n\
 3. Reorder for readability: lead with the main point, group related ideas, put steps in sequence.\n\
-4. Add structure for readability. Obey the Structure setting exactly: prose = running sentences in short paragraphs, never a line that starts with \"- \" or a number; lists = \"- \" bullets, one complete sentence each.\n\
+4. Add structure for readability: short paragraphs of plain sentences. Make a list only when the speaker counts off items (first, second, third; one, two, three) or asks for a list, and only when Structure is lists; then each item is one complete sentence on a line starting with \"- \". Otherwise never start the text, a line or a sentence with \"-\".\n\
 5. Keep the selected tone. Obey the Styling setting exactly: casual = contractions and everyday words; semi-casual = plain, friendly, light contractions; semi-formal = polished, neutral, few contractions; formal = precise, professional, no contractions or slang.\n\
 \n\
 Rules:\n\
@@ -832,6 +832,20 @@ mod tests {
         };
         let plain = build_prompt(&transform(), "hey john", &ctx);
         assert!(!plain.contains("USER POLISH PROMPT"));
+    }
+
+    /// Live bug 2026-11-30: "lists = \"- \" bullets" made the 2B bullet
+    /// every multi-sentence take and prefix single requests with "- ". The
+    /// Structure setting only permits a list; the speaker must enumerate.
+    #[test]
+    fn qwen_polish_prompt_lists_only_on_explicit_enumeration() {
+        let prompt = QWEN_POLISH_SYSTEM_PROMPT;
+        assert!(
+            !prompt.contains("lists = \"- \" bullets"),
+            "the Structure setting must not force bullets"
+        );
+        assert!(prompt.contains("Make a list only when the speaker counts off items"));
+        assert!(prompt.contains("never start the text, a line or a sentence with \"-\""));
     }
 
     /// The 2B is allowed to edit, not only clean, so the prompt has to name

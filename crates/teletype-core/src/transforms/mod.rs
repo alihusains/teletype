@@ -7,6 +7,9 @@ pub mod engine;
 pub mod families;
 pub mod gate;
 pub mod guard;
+pub mod list_shape;
+#[cfg(test)]
+mod list_shape_engine_tests;
 pub mod prompt;
 pub mod splitter;
 pub mod spoken_emoji;

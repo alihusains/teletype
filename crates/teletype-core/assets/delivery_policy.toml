@@ -18,8 +18,10 @@
 #                    - Field readable and verifiable, but the text is still
 #                      absent after the grace window: the paste may not
 #                      have landed. The outcome is ClipboardOnly: the text
-#                      stays on the clipboard as a kept write and the user
-#                      is told to press the paste shortcut.
+#                      stays on the clipboard as a kept write (no restore)
+#                      and the user is told the paste ran but could not be
+#                      confirmed, and to press the paste shortcut if the
+#                      text is missing.
 #
 #                    In no case does the cascade fall back to typing after
 #                    a paste whose landing is unknown: a second copy would
@@ -27,6 +29,18 @@
 #                    default.
 #   "type"         — type character-by-character; no clipboard use.
 #   "setvalue"     — write the field value directly via accessibility.
+#
+# `trust_readback` (optional, default true) says whether the focused field's
+# read-back is a trustworthy signal that a paste landed. With
+# `trust_readback = false` the paste key fires and the outcome is
+# PastedUnverified without reading the field back (no ClipboardOnly, no pill
+# message, clipboard restored as usual after a short settle wait). Every
+# app the context classifier calls a terminal is treated as
+# `trust_readback = false` whatever this table says: a terminal emulator's
+# focused AX element is a readable text area that never holds the pasted
+# text (xterm.js clears its hidden helper textarea after each input), so the
+# containment check reported every landed paste as missing and told the user
+# to paste again.
 #
 # Apps are matched by EXACT bundle id (macOS) or process name (Windows);
 # anything without a rule gets [default].
@@ -56,10 +70,10 @@ mode = "paste_verify"
 # chord reads as a normal human keypress. A terminal accepts a single paste
 # cleanly and never sees a key stream, so the mangling cannot happen.
 #
-# paste_verify is the right mode here even though the terminal's field is
-# often unreadable: the ⌘V fires, the text lands, and the unreadable read-back
-# resolves to PastedUnverified (quiet, no pill, clipboard restored as usual)
-# rather than a second copy. The cascade never falls back to typing after a
+# paste_verify is the right mode here, with `trust_readback = false`: the ⌘V
+# fires, the text lands, and the outcome is PastedUnverified (quiet, no pill,
+# clipboard restored as usual) without consulting the terminal's read-back,
+# which reads as an empty or unrelated text area and never shows the paste. The cascade never falls back to typing after a
 # paste whose landing is unknown (F-19), so there is no double-delivery.
 #
 # Line breaks never reach a terminal: dictation into one is flattened to a
@@ -67,9 +81,11 @@ mode = "paste_verify"
 # the line, so this route only ever carries single-line text.
 ["com.apple.Terminal"]
 mode = "paste_verify"
+trust_readback = false
 
 ["com.googlecode.iterm2"]
 mode = "paste_verify"
+trust_readback = false
 
 # Word resists keyboard simulation of long runs; paste + verify works.
 ["com.microsoft.Word"]
@@ -79,10 +95,13 @@ mode = "paste_verify"
 ["com.microsoft.VSCode"]
 mode = "paste_verify"
 
-# Terax (app.crynta.terax): same rule as the other terminals. Its text field
-# inconsistently exposes its AX value, so the read-back is flaky and resolves
-# to PastedUnverified (quiet, no second copy). The typed route mangles
+# Terax (app.crynta.terax): same rule as the other terminals. It is an
+# xterm.js terminal in a webview: the focused AX element is xterm.js's hidden
+# helper textarea, readable but always cleared, so a read-back check called
+# every landed paste missing ("Copied. Press ⌘V to paste.").
+# `trust_readback = false` skips that check. The typed route mangles
 # single-line dictation into repeated characters ("aaaa"), so Terax must
 # paste like every other terminal, never type.
 ["app.crynta.terax"]
 mode = "paste_verify"
+trust_readback = false

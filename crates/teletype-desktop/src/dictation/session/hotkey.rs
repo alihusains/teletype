@@ -261,10 +261,14 @@ impl Session {
         // and call deliver(). The text is already final (no smart insertion,
         // no polish) — it is exactly what was last delivered.
         let platform: &dyn teletype_core::platform::Platform = state.platform.as_ref();
-        let app_id = platform
-            .active_application()
-            .map(|a| a.application_id)
-            .filter(|id| !id.is_empty());
+        let active = platform.active_application();
+        // The app type decides whether the field read-back may judge the
+        // paste (never for a terminal), same as a normal delivery.
+        let app_type = active
+            .as_ref()
+            .map(|a| a.application_type)
+            .unwrap_or_default();
+        let app_id = active.map(|a| a.application_id).filter(|id| !id.is_empty());
         // macOS: real clipboard guard; other platforms: compile-safe stub
         // via `delivery_io::macos_io`'s non-mac twin (`Arc<()>`).
         // Item 3: `keep_text_on_clipboard` is read here, per delivery, so a
@@ -280,7 +284,7 @@ impl Session {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let io = crate::delivery_io::macos_io(std::sync::Arc::new(()), keep_text);
         let policy = DeliveryPolicy::builtin();
-        let outcome = delivery::deliver(&text, app_id.as_deref(), &policy, &io);
+        let outcome = delivery::deliver_for(&text, app_id.as_deref(), app_type, &policy, &io);
         // F-16 / F-17 / F-19: the paste-shortcut label in the user-facing
         // message. macOS uses Cmd+V; Windows uses Ctrl+V.
         #[cfg(target_os = "macos")]
@@ -308,9 +312,15 @@ impl Session {
                 );
                 self.flash(&format!("Not pasted: {reason}"));
             }
-            DeliveryOutcome::ClipboardOnly => {
-                crate::log_entry(crate::LogLevel::Info, "paste-last: clipboard only");
-                self.flash(&format!("Copied. Press {paste_shortcut_label} to paste."));
+            DeliveryOutcome::ClipboardOnly { paste_fired } => {
+                crate::log_entry(
+                    crate::LogLevel::Info,
+                    format!("paste-last: clipboard only (paste_fired={paste_fired})"),
+                );
+                self.flash(&delivery::clipboard_only_message(
+                    paste_fired,
+                    paste_shortcut_label,
+                ));
             }
             DeliveryOutcome::AccessibilityDenied => {
                 crate::log_entry(
