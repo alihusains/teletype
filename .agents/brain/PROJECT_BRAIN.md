@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=c92da8b updated=2026-11-29 -->
+<!-- brain-freshness: version=v0.3.0 head=efa9834 updated=2026-11-29 -->
 
 This file is the durable working memory for this project.
 
