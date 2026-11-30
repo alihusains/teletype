@@ -131,6 +131,7 @@ fn run_pipeline_once(
         auto_apply: false,
         restore_clipboard: false,
         remove_filler_words: false,
+        backtrack_enabled: true,
         filler_words: vec![],
         filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
         restore_emoji: false,

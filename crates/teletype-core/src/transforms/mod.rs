@@ -10,6 +10,7 @@ pub mod guard;
 pub mod prompt;
 pub mod splitter;
 pub mod spoken_emoji;
+pub mod style_format;
 pub mod validator;
 
 use serde::{Deserialize, Serialize};
@@ -211,8 +212,47 @@ Style floor, applied after the rules above and never allowed to change meaning:
 - These bans never override fidelity. Keep names, product names, code identifiers, quoted text and anything under PREFERRED TERMS or USER PREFERENCES even when it appears on a ban list above.
 "#;
 
+/// The five "What Polish fixes" rule fragments, in display order, keyed by
+/// the ids stored in `Settings.polish_rules`. The text mirrors
+/// `POLISH_RULES` in `ui/src/screens/polish/types.ts` so the UI's assembled
+/// prompt and the shipped default agree. All five are ON by default (owner
+/// decision Q3), so [`POLISH_INSTRUCTION`] carries every one of them; a test
+/// holds the two in step.
+pub const POLISH_RULE_FRAGMENTS: [(&str, &str); 5] = [
+    (
+        "concise",
+        "Remove filler words and redundant phrasing. Keep every fact, name and number.",
+    ),
+    (
+        "clarity",
+        "Fix grammar, spelling and punctuation. Improve clarity and readability while keeping the original voice.",
+    ),
+    (
+        "reorder",
+        "Reorder clauses so the main point comes first, where that improves readability.",
+    ),
+    (
+        "structure",
+        "Turn spoken lists into real lists: one item per line with a dash. Break up long runs of text into short paragraphs at topic shifts.",
+    ),
+    (
+        "tone",
+        "Keep the original voice and word choices. Keep the speaker's level of formality unless USER PREFERENCES set a tone.",
+    ),
+];
+
+/// The default Polish instruction: the Standard bar from owner decision Q3,
+/// built from every [`POLISH_RULE_FRAGMENTS`] entry plus verb tense and the
+/// never-invent guardrail.
 pub const POLISH_INSTRUCTION: &str = r#"
-Polish the text: fix grammar, spelling, verb tense, subject-verb agreement and punctuation; improve clarity and readability. Keep the original voice, word choices and level of formality. Do not add, remove or reinterpret content.
+Polish the text so it reads well while staying the speaker's own message:
+- Remove filler words and redundant phrasing. Keep every fact, name and number.
+- Fix grammar, spelling and punctuation. Improve clarity and readability while keeping the original voice.
+- Fix verb tense and subject-verb agreement.
+- Reorder clauses so the main point comes first, where that improves readability.
+- Turn spoken lists into real lists: one item per line with a dash. Break up long runs of text into short paragraphs at topic shifts.
+- Keep the original voice and word choices. Keep the speaker's level of formality unless USER PREFERENCES set a tone.
+Never invent facts, names or numbers, and never drop or reinterpret what the speaker said.
 "#;
 
 pub const PROFESSIONAL_INSTRUCTION: &str = r#"
@@ -459,6 +499,33 @@ mod tests {
         store.insert(custom).unwrap();
         assert!(store.remove(&id).is_ok());
         assert!(store.get(&id).is_none());
+    }
+
+    /// Owner decision Q3: Standard must remove fillers, fix grammar and verb
+    /// tense, reword for clarity, reorder for readability, add structure and
+    /// keep the speaker's tone, without inventing facts, names or numbers.
+    /// The five rule fragments are ON by default, so the shipped Polish
+    /// instruction carries every one of them.
+    #[test]
+    fn default_polish_instruction_carries_every_rule_fragment() {
+        let ids: Vec<&str> = POLISH_RULE_FRAGMENTS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["concise", "clarity", "reorder", "structure", "tone"]);
+        let store = TransformStore::with_built_ins();
+        let polish = store.get("builtin-polish").unwrap();
+        assert!(
+            polish.auto_apply,
+            "Polish is the default auto-apply transform"
+        );
+        for (id, fragment) in POLISH_RULE_FRAGMENTS {
+            assert!(
+                polish.instruction.contains(fragment),
+                "default Polish instruction is missing the {id} fragment"
+            );
+        }
+        let lower = polish.instruction.to_lowercase();
+        assert!(lower.contains("verb tense"));
+        assert!(lower.contains("never invent"));
+        assert!(!polish.instruction.contains('\u{2014}'), "no em dash");
     }
 
     #[test]

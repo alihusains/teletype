@@ -1,0 +1,14 @@
+{"id": "g02-001", "input": "the deploy went out this morning", "expected": "The deploy went out this morning.", "notes": "sentence-start capital and final period"}
+{"id": "g02-002", "input": "we need to fix the login bug before friday", "expected": "We need to fix the login bug before Friday.", "notes": "day name capitalized at sentence start, final period"}
+{"id": "g02-003", "input": "john will present the budget numbers", "expected": "John will present the budget numbers.", "notes": "proper noun capitalized, final period"}
+{"id": "g02-004", "input": "the quarterly review moved to next tuesday", "expected": "The quarterly review moved to next Tuesday.", "notes": "day name capitalized mid-sentence, final period"}
+{"id": "g02-005", "input": "the client approved the contract", "expected": "The client approved the contract.", "notes": "plain declarative, sentence-start capital and final period"}
+{"id": "g02-006", "input": "we have three servers in us east one", "expected": "We have three servers in US East One.", "notes": "region name capitalized, final period"}
+{"id": "g02-007", "input": "the incident was resolved this afternoon", "expected": "The incident was resolved this afternoon.", "notes": "plain declarative, sentence-start capital and final period"}
+{"id": "g02-008", "input": "the new onboarding flow reduces setup time", "expected": "The new onboarding flow reduces setup time.", "notes": "plain declarative, sentence-start capital and final period"}
+{"id": "g02-009", "input": "we should review the security patch before the release", "expected": "We should review the security patch before the release.", "notes": "sentence-start capital, final period"}
+{"id": "g02-010", "input": "the migration plan is ready for sign off", "expected": "The migration plan is ready for sign off.", "notes": "sentence-start capital, final period"}
+{"id": "g02-011", "input": "the api limits are fine for the beta", "expected": "The API limits are fine for the beta.", "notes": "acronym capitalized, sentence-start capital, final period"}
+{"id": "g02-012", "input": "the team delivered the report on schedule", "expected": "The team delivered the report on schedule.", "notes": "plain declarative, sentence-start capital and final period"}
+{"id": "g02-013", "input": "we will ship the hotfix on thursday", "expected": "We will ship the hotfix on Thursday.", "notes": "day name capitalized, sentence-start capital, final period"}
+{"id": "g02-014", "input": "the customer renewal came through", "expected": "The customer renewal came through.", "notes": "plain declarative, sentence-start capital and final period"}

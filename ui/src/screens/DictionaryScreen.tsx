@@ -99,8 +99,8 @@ export default function DictionaryScreen({ active = true }: { active?: boolean }
   // Your Words search / auto-learned filter.
   const [wordQuery, setWordQuery] = useState("");
   const [learnedOnly, setLearnedOnly] = useState(false);
-  // Learn-from tab mirrors the profile gate; the same state Personalization
-  // and Settings use, never a second independent switch.
+  // Learn-from tab mirrors the profile gate; the same state Polish > Learning
+  // uses, never a second independent switch.
   const [learnFromEdits, setLearnFromEdits] = useState<boolean | null>(null);
   const [learnSettings, setLearnSettings] = useState<Settings | null>(null);
   const [blockedCount, setBlockedCount] = useState(0);
@@ -419,7 +419,7 @@ export default function DictionaryScreen({ active = true }: { active?: boolean }
       .catch(() => setBlockedCount(0));
   }, []);
 
-  // Same gate path as Settings > Learning and Personalization: one switch,
+  // Same gate path as Polish > Learning: one switch,
   // kept in sync through the profile, never an independent local toggle.
   const toggleLearnFromEdits = (v: boolean) => {
     setLearnFromEdits(v);
@@ -1116,8 +1116,8 @@ function LearnTab({
         <strong style={{ color: "var(--text)" }}>{total}</strong> words this way.
       </div>
 
-      {/* Self-Learning Dictionary card: the same profile gate the Settings
-          and Personalization screens use, not a second independent switch. */}
+      {/* Self-Learning Dictionary card: the same profile gate Polish >
+          Learning uses, not a second independent switch. */}
       <div
         style={{
           padding: "14px 16px",
@@ -1145,8 +1145,8 @@ function LearnTab({
             onChange={onToggleLearnFromEdits}
           />
         </div>
-        <LinkButton onClick={() => navigateTo("personalization")}>
-          More learning controls in Personalization
+        <LinkButton onClick={() => navigateTo("transforms:learning")}>
+          More learning controls in Polish
         </LinkButton>
         <div
           style={{

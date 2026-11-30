@@ -70,7 +70,7 @@ function initialTexts(): Record<string, string> {
 
 const ALL_PROFILES: ProfileOption[] = [
   { key: "clean", label: "Clean", budgetPercent: 15 },
-  { key: "natural", label: "Natural", budgetPercent: 30 },
+  { key: "natural", label: "Natural", budgetPercent: 35 },
   { key: "structured", label: "Structured", budgetPercent: 45 },
 ];
 
@@ -235,7 +235,7 @@ export default function CalibrationStep({
       {options.unsupported.length > 0 && (
         <div role="status" style={{ marginBottom: 14, fontSize: 12, color: "var(--text-secondary)" }}>
           This model can&apos;t do {options.unsupported.map((o) => o.label).join(" or ")} — those
-          were left out of the comparison. A full-Polish model unlocks them in Settings → Models.
+          were left out of the comparison. A full-Polish model unlocks them on the Models screen.
         </div>
       )}
 

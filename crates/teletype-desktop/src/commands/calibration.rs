@@ -441,7 +441,7 @@ mod tests {
         assert!(options.model_loaded);
         // Budgets travel with the row so the UI can show the promise/budget.
         assert_eq!(options.supported[0].budget_percent, 15);
-        assert_eq!(options.supported[1].budget_percent, 30);
+        assert_eq!(options.supported[1].budget_percent, 35);
         assert_eq!(options.supported[2].budget_percent, 45);
     }
 

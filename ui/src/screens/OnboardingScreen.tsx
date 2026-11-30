@@ -492,12 +492,12 @@ export default function OnboardingScreen({
               Polish your writing (optional)
             </h3>
             <p style={{ color: "var(--text-secondary)", fontSize: 13, marginBottom: 12, lineHeight: 1.5 }}>
-              Polish follows a contract you can change later in Settings. Clean
-              fixes only what is wrong and keeps your words. Natural makes it
-              correct and readable, still you. Structured makes an email or doc
-              ready to send. Transform rewrites what you ask. A Cleanup-only
-              model can honor Clean and Off; it cannot restructure a message, so
-              Natural and Structured fall back to Clean.
+              You can change this later on the Polish screen. Cleanup sets how
+              much it tidies up: Off types exactly what you said, Light removes
+              ums and false starts and fixes punctuation, Standard also fixes
+              grammar and makes it read well. Style sets how you sound in each
+              kind of app. A cleanup-only model can do Light cleanup only; it
+              cannot restructure a message, so Standard works like Light on it.
             </p>
             <div role="radiogroup" aria-label="What should Polish do" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
               <button
@@ -524,7 +524,7 @@ export default function OnboardingScreen({
                 <strong style={{ color: "var(--text)" }}>Structured needs a model with full Polish.</strong>{" "}
                 {capableLlm
                   ? `${capableLlm.name} in the list below can do it.`
-                  : "None of the models offered here can do it; pick a full-Polish model in Settings → Models."}{" "}
+                  : "None of the models offered here can do it; pick a full-Polish model on the Models screen."}{" "}
                 A Cleanup-only model falls back to Clean.
               </div>
             )}
@@ -650,7 +650,7 @@ export default function OnboardingScreen({
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
                 Connect your own OpenAI, Anthropic, or other provider. Only
                 dictated text is sent, under your key. You can configure this
-                in Settings later.
+                on the Models screen later.
               </div>
             </div>
 
@@ -671,7 +671,7 @@ export default function OnboardingScreen({
               </div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
                 Dictation works without polishing. You can add a polish model
-                later in Settings → Models.
+                later on the Models screen.
               </div>
             </div>
 

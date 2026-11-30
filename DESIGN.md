@@ -359,8 +359,16 @@ target.
   lifts 1px via transform only (compositor-safe, no layout).
 
 ### Toggle
-- 40x24px track, full radius, 1px border. On: violet fill; off: `--surface-2`.
-  The 18px thumb is `--bg` with a Step 1 shadow and slides 16px.
+- 40x24px track, full radius, 1px border. The 18px thumb slides 16px.
+- On: violet (`--accent`) track and border; the thumb is `--bg` with a Step 1
+  shadow.
+- Off: an outlined track, a `--surface-2` fill with a 1px `--text-tertiary`
+  border, and a solid `--text-tertiary` thumb with no shadow. Contrast
+  (WCAG 1.4.11, 3:1 minimum): light 3.41 against `--surface` and 3.13 against
+  the `--surface-2` track; dark 5.44 and 5.62. The old off state (a
+  `--surface-2` track with a `--bg` thumb) was under 1.5:1 in dark mode.
+  Tokens live in `TOGGLE_TOKENS` (`ui/src/settings/primitives.tsx`) and
+  `ui/src/test/toggleContrast.test.ts` reads them from `ui/index.html`.
 
 ### Segmented Control
 - 2px inset padding, `--surface-2` track, 1px border, 8px radius. The active

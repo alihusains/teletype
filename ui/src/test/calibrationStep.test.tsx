@@ -43,7 +43,7 @@ const SETTINGS = {
 function options(capability: string, supported: string[], unsupported: string[], loaded = true) {
   const defs: Record<string, { label: string; budgetPercent: number }> = {
     clean: { label: "Clean", budgetPercent: 15 },
-    natural: { label: "Natural", budgetPercent: 30 },
+    natural: { label: "Natural", budgetPercent: 35 },
     structured: { label: "Structured", budgetPercent: 45 },
   };
   return {

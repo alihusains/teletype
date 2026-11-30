@@ -353,10 +353,32 @@ pub mod settings_observers {
     }
 }
 
+/// The event every settings-type write emits so other windows and tabs
+/// refetch.
+pub(crate) const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
+
+/// Where a write reports [`SETTINGS_CHANGED_EVENT`]. The app handle emits it
+/// to every webview; tests pass a counter so the notification is asserted
+/// without a running Tauri app.
+pub(crate) trait SettingsChangedSink {
+    fn settings_changed(&self);
+}
+
+impl<R: tauri::Runtime> SettingsChangedSink for AppHandle<R> {
+    fn settings_changed(&self) {
+        let _ = self.emit(SETTINGS_CHANGED_EVENT, &());
+    }
+}
+
 /// Applies `(old, new)` to the live app: every subsystem observer fires only
 /// when its watched field changed, then the webviews are told to refresh.
 /// Runs under the caller's `save_lock` guard.
-fn apply_settings_side_effects(app: &AppHandle, state: &AppState, old: &Settings, new: &Settings) {
+pub(crate) fn apply_settings_side_effects(
+    app: &AppHandle,
+    state: &AppState,
+    old: &Settings,
+    new: &Settings,
+) {
     settings_observers::run_all(app, state, old, new);
     // Crash-report consent can change without a restart: the telemetry client
     // is already running and `before_send` re-checks this flag per event, so
@@ -365,7 +387,7 @@ fn apply_settings_side_effects(app: &AppHandle, state: &AppState, old: &Settings
     // Let all webviews (main window + pill) refresh from the new settings.
     // The main window uses this to show/hide the Developer tab and re-fetch
     // settings; the pill uses it to update its visual style.
-    let _ = app.emit("settings-changed", &());
+    app.settings_changed();
 }
 
 #[tauri::command]
@@ -379,6 +401,19 @@ pub async fn save_settings(
     Ok(new)
 }
 
+/// Parses an `update_settings_patch` body. Unknown keys (including a
+/// snake_case spelling of a real field) and a non-object body are caller
+/// bugs, reported as `E_REQUEST` instead of being dropped (B4).
+pub(crate) fn parse_settings_patch(body: serde_json::Value) -> CommandResult<SettingsPatch> {
+    if !body.is_object() {
+        return Err(CommandError::user(
+            "Settings patch must be a JSON object of camelCase Settings keys",
+        ));
+    }
+    serde_json::from_value(body)
+        .map_err(|e| CommandError::user(format!("Invalid settings patch: {e}")))
+}
+
 /// Saves a partial settings update: only the `Some` fields of `patch` are
 /// applied, every other field keeps its current value, so a stale snapshot
 /// can no longer clobber a newer field (B8). The recommended path for
@@ -388,8 +423,11 @@ pub async fn save_settings(
 pub async fn update_settings_patch(
     app: AppHandle,
     state: State<'_, AppState>,
-    patch: SettingsPatch,
+    patch: serde_json::Value,
 ) -> CommandResult<Settings> {
+    // Taken as raw JSON so an unknown key surfaces as `E_REQUEST` from
+    // `parse_settings_patch`, not as Tauri's generic argument error.
+    let patch = parse_settings_patch(patch)?;
     let (new, old) = state.update_settings(&patch)?;
     apply_settings_side_effects(&app, &state, &old, &new);
     Ok(new)
@@ -736,6 +774,75 @@ mod tests {
         assert!(!p(PermissionState::Denied).granted());
     }
 
+    /// B4: these keys used to be missing from `SettingsPatch`, so serde
+    /// dropped them and `update_settings_patch` reported a save that never
+    /// happened. Every one must now land.
+    #[test]
+    fn patch_applies_every_previously_dropped_field() {
+        let body = serde_json::json!({
+            "commandHotkey": "Ctrl+Shift+K",
+            "commandWakePhrase": false,
+            "duckOtherAudio": false,
+            "instantStart": "always",
+            "learnFromEdits": false,
+            "noiseReductionEnabled": false,
+            "pasteLastHotkey": "Ctrl+Shift+P",
+            "pauseMediaWhileDictating": true,
+            "polishSkipWhenClean": true,
+            "polishWholeTextAtEnd": true,
+            "preferBuiltinMicWithBt": false,
+            "audioConditioning": true,
+            "learnNamesFromScreen": false,
+            "keepAudioForSelfTests": true,
+            "duckLevel": 0.5,
+            "pendingNotice": "hello",
+            "crashNotice": "boom",
+        });
+        let patch = parse_settings_patch(body).expect("every key is a Settings field");
+        let mut s = Settings::default();
+        assert!(patch.apply_to(&mut s));
+        assert_eq!(s.command_hotkey, "Ctrl+Shift+K");
+        assert!(!s.command_wake_phrase);
+        assert!(!s.duck_other_audio);
+        assert_eq!(s.instant_start, "always");
+        assert!(!s.learn_from_edits);
+        assert!(!s.noise_reduction_enabled);
+        assert_eq!(s.paste_last_hotkey, "Ctrl+Shift+P");
+        assert!(s.pause_media_while_dictating);
+        assert!(s.polish_skip_when_clean);
+        assert!(s.polish_whole_text_at_end);
+        assert!(!s.prefer_builtin_mic_with_bt);
+        assert!(s.audio_conditioning);
+        assert!(!s.learn_names_from_screen);
+        assert!(s.keep_audio_for_self_tests);
+        assert!((s.duck_level - 0.5).abs() < f32::EPSILON);
+        assert_eq!(s.pending_notice.as_deref(), Some("hello"));
+        assert_eq!(s.crash_notice.as_deref(), Some("boom"));
+    }
+
+    /// B4: an unknown key is a caller bug, not a silent no-op.
+    #[test]
+    fn patch_with_an_unknown_key_is_rejected() {
+        let err = parse_settings_patch(serde_json::json!({ "notASetting": true }))
+            .expect_err("unknown key must fail");
+        assert_eq!(err.code, "E_REQUEST");
+        assert!(err.message.contains("notASetting"), "{}", err.message);
+        // A snake_case key is unknown too: the wire is camelCase.
+        let err = parse_settings_patch(serde_json::json!({ "input_device": "x" }))
+            .expect_err("snake_case key must fail");
+        assert_eq!(err.code, "E_REQUEST");
+        // Known keys still parse.
+        let ok = parse_settings_patch(serde_json::json!({ "inputDevice": "mic" })).unwrap();
+        assert_eq!(ok.input_device.as_deref(), Some("mic"));
+        // A non-object body is a request error too.
+        assert_eq!(
+            parse_settings_patch(serde_json::json!([1]))
+                .unwrap_err()
+                .code,
+            "E_REQUEST"
+        );
+    }
+
     #[test]
     fn patch_updates_only_named_fields() {
         let s = Settings {
@@ -770,6 +877,119 @@ mod tests {
         let before = s.clone();
         assert!(!empty.apply_to(&mut s));
         assert_eq!(s, before);
+    }
+
+    fn custom_prompt_settings() -> Settings {
+        Settings {
+            polish_prompt_override: Some("my prompt".into()),
+            pending_notice: Some("pending".into()),
+            crash_notice: Some("crash".into()),
+            ..Default::default()
+        }
+    }
+
+    fn parse(body: serde_json::Value) -> SettingsPatch {
+        parse_settings_patch(body).expect("a valid patch body must parse")
+    }
+
+    #[test]
+    fn tri_state_absent_leaves_the_value() {
+        let mut s = custom_prompt_settings();
+        let patch = parse(serde_json::json!({ "language": "de" }));
+        assert!(patch.polish_prompt_override.is_none());
+        assert!(patch.pending_notice.is_none());
+        assert!(patch.crash_notice.is_none());
+        patch.apply_to(&mut s);
+        assert_eq!(s.polish_prompt_override.as_deref(), Some("my prompt"));
+        assert_eq!(s.pending_notice.as_deref(), Some("pending"));
+        assert_eq!(s.crash_notice.as_deref(), Some("crash"));
+    }
+
+    #[test]
+    fn tri_state_null_clears_to_none() {
+        let mut s = custom_prompt_settings();
+        let patch = parse(serde_json::json!({
+            "polishPromptOverride": null,
+            "pendingNotice": null,
+            "crashNotice": null,
+        }));
+        assert_eq!(patch.polish_prompt_override, Some(None));
+        assert_eq!(patch.pending_notice, Some(None));
+        assert_eq!(patch.crash_notice, Some(None));
+        assert!(patch.apply_to(&mut s), "clearing a value is a change");
+        assert_eq!(s.polish_prompt_override, None);
+        assert_eq!(s.pending_notice, None);
+        assert_eq!(s.crash_notice, None);
+    }
+
+    #[test]
+    fn tri_state_string_sets_the_value() {
+        let mut s = Settings::default();
+        let patch = parse(serde_json::json!({
+            "polishPromptOverride": "new prompt",
+            "pendingNotice": "n1",
+            "crashNotice": "c1",
+        }));
+        assert!(patch.apply_to(&mut s));
+        assert_eq!(s.polish_prompt_override.as_deref(), Some("new prompt"));
+        assert_eq!(s.pending_notice.as_deref(), Some("n1"));
+        assert_eq!(s.crash_notice.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn tri_state_rejects_a_wrong_type_and_unknown_keys_still() {
+        assert!(parse_settings_patch(serde_json::json!({ "polishPromptOverride": 3 })).is_err());
+        assert!(
+            parse_settings_patch(serde_json::json!({ "polish_prompt_override": null })).is_err()
+        );
+    }
+
+    #[test]
+    fn tri_state_round_trips_through_serialize() {
+        for patch in [
+            SettingsPatch::default(),
+            SettingsPatch {
+                polish_prompt_override: Some(None),
+                ..Default::default()
+            },
+            SettingsPatch {
+                polish_prompt_override: Some(Some("x".into())),
+                ..Default::default()
+            },
+        ] {
+            let back: SettingsPatch =
+                serde_json::from_value(serde_json::to_value(&patch).unwrap()).unwrap();
+            assert_eq!(back.polish_prompt_override, patch.polish_prompt_override);
+        }
+    }
+
+    #[test]
+    fn null_clear_resets_polish_prompt_override_which_is_never_a_hidden_diff() {
+        let state = crate::AppState::for_tests();
+        let (s, _) = state
+            .update_settings(&parse(
+                serde_json::json!({ "polishPromptOverride": "custom" }),
+            ))
+            .unwrap();
+        let listed = |s: &Settings| {
+            super::super::hidden_settings::hidden_settings_diff(s)
+                .unwrap()
+                .iter()
+                .any(|d| d.field == "polishPromptOverride")
+        };
+        // F4: the prompt override is user-authored and visible in Advanced,
+        // so the hidden-settings diff never lists it (spec section A).
+        assert!(!listed(&s), "an Advanced field is never a hidden diff");
+        let (s, _) = state
+            .update_settings(&parse(serde_json::json!({ "polishPromptOverride": null })))
+            .unwrap();
+        assert_eq!(s.polish_prompt_override, None);
+        assert_eq!(
+            s.polish_prompt_override,
+            Settings::default().polish_prompt_override,
+            "a null clear must match the default"
+        );
+        assert!(!listed(&s));
     }
 
     #[test]

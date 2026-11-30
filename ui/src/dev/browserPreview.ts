@@ -532,7 +532,7 @@ const DEMO_INSIGHTS = {
 const RESPONSES: Record<string, unknown> = {
   get_profile: {
     language: "en-US",
-    // Four shapes the Personalization tab renders differently: a rule you wrote,
+    // Four shapes the Polish Learning tab renders differently: a rule you wrote,
     // a word correction it learned (with the heard/written pair), an app-scoped
     // rule, and one observation that is not in force yet.
     preferences: [
@@ -1002,89 +1002,9 @@ const DEMO_RESPONSES: Record<string, unknown> = {
       attribution: "NeuDecide by neuphonic (Apache-2.0)",
     },
   ],
-  // Mirrors StyleResolution in commands/personalization.rs. The `capability`
-  // field is added per request by `styleCapability`, because it depends on
-  // which model the URL asked for.
-  style_resolution: {
-    frontmostApp: "Gmail",
-    frontmostAppType: "email",
-    layers: [
-      {
-        rank: 1,
-        key: "explicit",
-        label: "This dictation's pick",
-        styleId: "",
-        styleName: "",
-        winner: false,
-        note: "Only applies when you choose a style for one dictation. Nothing is picked now.",
-      },
-      {
-        rank: 2,
-        key: "app_override",
-        label: "This app's override",
-        styleId: "style-support",
-        styleName: "Support emails",
-        winner: true,
-        note: "You pinned a style for Gmail.",
-      },
-      {
-        rank: 3,
-        key: "category_default",
-        label: "Automatic for this kind of app",
-        styleId: "style-professional",
-        styleName: "Professional",
-        winner: false,
-        note: "Email and documents use Professional automatically.",
-      },
-      {
-        rank: 4,
-        key: "global",
-        label: "Global pick",
-        styleId: "style-professional",
-        styleName: "Professional",
-        winner: false,
-        note: "The same as the automatic choice, so nothing changes.",
-      },
-    ],
-    effectivePhrases: [
-      "acknowledge the issue",
-      "end with the next step",
-      "use complete sentences",
-    ],
-  },
-  preview_style_profile:
-    "I have drafted the Q3 board readout. Please send your comments before Thursday; legal reviews it on Friday and the deck goes to print over the weekend.",
   get_app_style_overrides: { "com.google.Chrome": "style-casual", Slack: "style-concise" },
   get_insights: DEMO_INSIGHTS,
 };
-
-/**
- * Mirrors `teletype_core::style::model_style`, so the Style tab can be reviewed
- * for every model class without loading a model: `?demo` picks a model that
- * reads style phrases, `?demo&s1` and `?demo&qwen35` pick the control-line
- * models, and SpeakoFlow Mini (the shipped default) reads neither.
- */
-const STYLE_CHANNELS: Record<string, "fixedBehaviour" | "controlLine" | "stylePhrases"> = {
-  "s1-mini": "controlLine",
-  "qwen3.5-2b": "controlLine",
-  "qwen3.5-0.8b": "controlLine",
-  "speakoflow-mini": "fixedBehaviour",
-};
-
-function styleCapability(modelId: string) {
-  const rows = (DEMO_RESPONSES.list_models ?? []) as { id: string; name: string }[];
-  const channel = STYLE_CHANNELS[modelId] ?? "stylePhrases";
-  return {
-    modelId,
-    modelName: rows.find((r) => r.id === modelId)?.name ?? (modelId || "No model selected"),
-    channel,
-    // A cleanup-only fine-tune runs nothing but Polish, so phrases never reach
-    // its prompt; the 2B and 0.8B take them outside Polish.
-    stylesApply: channel === "stylePhrases" || modelId === "qwen3.5-2b" || modelId === "qwen3.5-0.8b",
-    readsControlLine: channel === "controlLine",
-    compareMeaningful: channel === "stylePhrases",
-  };
-}
 
 type Callback = (payload: unknown) => void;
 interface PreviewWindow {
@@ -1297,19 +1217,6 @@ export function installBrowserPreview(): void {
         return clone(out);
       }
       if (demo && Object.prototype.hasOwnProperty.call(DEMO_RESPONSES, cmd)) {
-        // The Style tab renders from the model index, so the fixture has to
-        // carry the capability of whichever model the URL picked.
-        if (cmd === "style_resolution") {
-          const id = s1
-            ? "s1-mini"
-            : qwen35
-              ? "qwen3.5-2b"
-              : speako
-                ? "speakoflow-mini"
-                : String(settings.selectedLlmModel ?? "");
-          const base = (DEMO_RESPONSES.style_resolution ?? {}) as Record<string, unknown>;
-          return clone({ ...base, capability: styleCapability(id) });
-        }
         return clone(DEMO_RESPONSES[cmd]);
       }
       if (Object.prototype.hasOwnProperty.call(RESPONSES, cmd)) {

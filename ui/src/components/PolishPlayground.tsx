@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { measureWords } from "../screens/StylesScreen";
+import { measureWords } from "../screens/polish/measureWords";
 import { errorMessage } from "../lib/errors";
 
 interface PolishPromptInfo {

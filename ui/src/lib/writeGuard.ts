@@ -143,7 +143,7 @@ export function useResource<T>(loader: () => Promise<T>): Resource<T> {
 
   // The object identity is memoised on purpose. `useResource` is a hook, so a
   // fresh literal every render would make any consumer that lists it in a
-  // dependency array re-fire its effect forever: StylesScreen's
+  // dependency array re-fire its effect forever: the retired StylesScreen's
   // `useEffect(refresh, [refresh])` called reload() on every pass and spun the
   // renderer while flooding IPC.
   return useMemo(

@@ -534,10 +534,10 @@ export function ShortcutsSection({
         />
       </GroupCard>
 
-      <GroupCard title="AI Polish shortcuts">
+      <GroupCard title="Polish shortcuts">
         {enabledTransforms.length === 0 && (
           <div style={{ padding: "12px 14px", fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}>
-            Create a preset in AI Polish to give it a shortcut.
+            Create a preset on the Polish screen to give it a shortcut.
           </div>
         )}
         {enabledTransforms.map((t, i) => (

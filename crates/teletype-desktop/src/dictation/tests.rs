@@ -4493,6 +4493,171 @@ fn p43b_whole_text_at_end_setting_skips_install() {
     }
 }
 
+// ------------------------------------------------------------------
+// F1: the per-segment polisher obeys the same profile resolution as the
+// live take (Cleanup ceiling, per-app rows, auto_apply_transform, style).
+// ------------------------------------------------------------------
+
+/// A provider that counts generate calls and echoes the segment text.
+struct CountingPolishEngine(Arc<AtomicUsize>);
+
+impl teletype_core::llm::InferenceProvider for CountingPolishEngine {
+    fn model_id(&self) -> &str {
+        "counting-polish"
+    }
+    fn model_name(&self) -> &str {
+        "Counting Polish"
+    }
+    fn generate(
+        &self,
+        prompt: &str,
+        _params: teletype_core::llm::GenerationParams,
+    ) -> Result<String, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(prompt
+            .rsplit("<<<\n")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches(">>>")
+            .to_string())
+    }
+}
+
+fn f1_plan(
+    settings: &commands::Settings,
+    app: &teletype_core::context::ApplicationContext,
+) -> Option<SegmentPolishPlan> {
+    let state = AppState::for_tests();
+    plan_segment_polish(
+        settings,
+        app,
+        &state.transforms.get(),
+        &state.styles.get(),
+        &state.profile.get(),
+        &state.dictionary.get(),
+        "qwen-general",
+    )
+}
+
+fn f1_settings(profile: teletype_core::profile::PolishProfile) -> commands::Settings {
+    commands::Settings {
+        polish_profile: profile,
+        ..commands::Settings::default()
+    }
+}
+
+#[test]
+fn f1_cleanup_off_twenty_second_take_installs_no_segment_polisher() {
+    let state = AppState::for_tests();
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let mut slot = state
+            .inference
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(Arc::new(CountingPolishEngine(calls.clone())));
+    }
+    state
+        .settings
+        .update(|s| s.polish_profile = teletype_core::profile::PolishProfile::Off)
+        .expect("test settings write");
+
+    let take = streaming_take_with_mock("raw segment words", p4_60s_vad_script());
+    let (mut session, streaming_slot) = session_with_streaming_take(take);
+    session.feed_capture_frame(&vec![0.5; 160_000], 16_000);
+    session.feed_capture_frame(&vec![0.0; 8_000], 16_000);
+    session.feed_capture_frame(&vec![0.5; 160_000], 16_000);
+    session.feed_capture_frame(&vec![0.0; 8_000], 16_000);
+    let len = {
+        let g = streaming_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.as_ref().expect("streaming take present").buf16.len()
+    };
+    session.install_segment_polish(&streaming_slot, &state, len);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let committed = {
+        let g = streaming_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let t = g.as_ref().expect("streaming take present");
+        t.committer.poll_completed();
+        t.committer.committed_texts()
+    };
+    assert!(!committed.is_empty(), "the take must commit a segment");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "Cleanup Off must never reach the model for committed segments"
+    );
+    assert!(f1_plan(
+        &f1_settings(teletype_core::profile::PolishProfile::Off),
+        &Default::default()
+    )
+    .is_none());
+}
+
+#[test]
+fn f1_cleanup_light_segment_polish_uses_the_clean_contract() {
+    let plan = f1_plan(
+        &f1_settings(teletype_core::profile::PolishProfile::Clean),
+        &Default::default(),
+    )
+    .expect("Light installs a segment polisher");
+    assert_eq!(plan.profile, teletype_core::profile::PolishProfile::Clean);
+    assert_eq!(
+        plan.ctx.profile(),
+        Some(teletype_core::profile::PolishProfile::Clean)
+    );
+    assert_eq!(
+        plan.ctx.polish_max_change_percent,
+        teletype_core::profile::PolishProfile::Clean.budget_percent()
+    );
+}
+
+#[test]
+fn f1_cleanup_standard_segment_polish_uses_the_natural_contract() {
+    let plan = f1_plan(
+        &f1_settings(teletype_core::profile::PolishProfile::Natural),
+        &Default::default(),
+    )
+    .expect("Standard installs a segment polisher");
+    assert_eq!(plan.profile, teletype_core::profile::PolishProfile::Natural);
+    assert_eq!(
+        plan.ctx.profile(),
+        Some(teletype_core::profile::PolishProfile::Natural)
+    );
+}
+
+#[test]
+fn f1_coding_or_terminal_row_off_installs_no_segment_polisher() {
+    use teletype_core::context::{AppType, ApplicationContext};
+    use teletype_core::profile::PolishProfile;
+    for (app_type, key) in [(AppType::Coding, "coding"), (AppType::Terminal, "terminal")] {
+        let mut settings = f1_settings(PolishProfile::Natural);
+        settings
+            .polish_app_profiles
+            .insert(key.to_string(), PolishProfile::Off);
+        let app = ApplicationContext {
+            application_type: app_type,
+            ..Default::default()
+        };
+        assert!(
+            f1_plan(&settings, &app).is_none(),
+            "{key} row Off must not install a segment polisher"
+        );
+    }
+}
+
+#[test]
+fn f1_auto_apply_off_installs_no_segment_polisher() {
+    let settings = commands::Settings {
+        auto_apply_transform: false,
+        ..f1_settings(teletype_core::profile::PolishProfile::Natural)
+    };
+    assert!(f1_plan(&settings, &Default::default()).is_none());
+}
+
 #[test]
 fn parse_dev_delay_parses_and_clamps() {
     assert_eq!(parse_dev_delay(Some("500")), Duration::from_millis(500));

@@ -1,0 +1,12 @@
+{"id": "g07-001", "input": "um the deploy went out this morning", "expected": "um the deploy went out this morning", "notes": "filler um left exactly as dictated; no cleanup"}
+{"id": "g07-002", "input": "uh i mean the login is broken", "expected": "uh i mean the login is broken", "notes": "filler uh and repair i mean left as dictated"}
+{"id": "g07-003", "input": "we ship on tuesday no wait thursday", "expected": "we ship on tuesday no wait thursday", "notes": "backtrack repair left as dictated; not resolved in Off"}
+{"id": "g07-004", "input": "the deploy was teh success", "expected": "the deploy was the success", "notes": "dictionary correction teh to the applies; nothing else changed"}
+{"id": "g07-005", "input": "um we recieve the report", "expected": "um we receive the report", "notes": "filler um kept; dictionary correction recieve to receive"}
+{"id": "g07-006", "input": "like the quarterly review moved", "expected": "like the quarterly review moved", "notes": "filler like left as dictated"}
+{"id": "g07-007", "input": "the client said teh meeting is late", "expected": "the client said the meeting is late", "notes": "dictionary correction teh to the applies"}
+{"id": "g07-008", "input": "um the migration plan is ready", "expected": "um the migration plan is ready", "notes": "filler um kept; no change"}
+{"id": "g07-009", "input": "we need to fix teh bug", "expected": "we need to fix the bug", "notes": "dictionary correction teh to the applies"}
+{"id": "g07-010", "input": "uh sorry the api limits are fine", "expected": "uh sorry the api limits are fine", "notes": "filler uh and repair sorry kept as dictated"}
+{"id": "g07-011", "input": "the report is due friday", "expected": "the report is due friday", "notes": "no fillers or repairs; no dictionary fix; unchanged"}
+{"id": "g07-012", "input": "um and uh the team delivered the report", "expected": "um and uh the team delivered the report", "notes": "multiple fillers kept exactly as dictated"}

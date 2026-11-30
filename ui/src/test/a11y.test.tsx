@@ -16,7 +16,7 @@ import { axe } from "vitest-axe";
 import HomeScreen from "../screens/HomeScreen";
 import InsightsScreen, { type Insights } from "../screens/InsightsScreen";
 import DictionaryScreen from "../screens/DictionaryScreen";
-import PersonalizationScreen from "../screens/PersonalizationScreen";
+import { LearningTab } from "../screens/polish/LearningTab";
 import SettingsScreen from "../screens/SettingsScreen";
 import KeybindsScreen from "../screens/KeybindsScreen";
 import {
@@ -255,8 +255,8 @@ describe("a11y: main screens have no axe violations", () => {
     expect(results.violations).toEqual([]);
   });
 
-  it("PersonalizationScreen", async () => {
-    const { container } = await renderScreen(<PersonalizationScreen />);
+  it("Polish Learning tab", async () => {
+    const { container } = await renderScreen(<LearningTab active />);
     const results = await axe(container, AXE_RULES);
     expect(results.violations).toEqual([]);
   });

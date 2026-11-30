@@ -1,6 +1,6 @@
 // claim: ui-behavior
 import { describe, it, expect } from 'vitest'
-import { countWords, measureWords } from '../screens/StylesScreen'
+import { countWords, measureWords } from '../screens/polish/measureWords'
 
 /**
  * Unit H: the Style screen has to make a style measurable. These are the two

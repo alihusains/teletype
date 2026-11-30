@@ -9,7 +9,7 @@
 //! sentence. It never adds, removes or reorders any other character.
 
 /// Abbreviations whose trailing period is not a sentence end.
-const ABBREVIATIONS: &[&str] = &[
+pub(crate) const ABBREVIATIONS: &[&str] = &[
     "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "eg", "ie", "no", "inc", "ltd",
     "approx", "dept", "fig", "vol", "a.m", "p.m", "u.s", "e.g", "i.e", "am", "pm",
 ];
@@ -17,11 +17,11 @@ const ABBREVIATIONS: &[&str] = &[
 /// Titles followed by a name: the word after Dr. or Mr. is a proper noun.
 const TITLES: &[&str] = &["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st"];
 
-fn is_opening(c: char) -> bool {
+pub(crate) fn is_opening(c: char) -> bool {
     matches!(c, '"' | '\'' | '(' | '[' | '{' | '“' | '‘' | '«')
 }
 
-fn is_closing(c: char) -> bool {
+pub(crate) fn is_closing(c: char) -> bool {
     matches!(c, '"' | '\'' | ')' | ']' | '}' | '”' | '’' | '»')
 }
 
@@ -37,7 +37,7 @@ fn word_start(chars: &[char], dot: usize) -> usize {
     i
 }
 
-fn ends_sentence(chars: &[char], i: usize) -> bool {
+pub(crate) fn ends_sentence(chars: &[char], i: usize) -> bool {
     let c = chars[i];
     if !is_terminal(c) {
         return false;
@@ -66,7 +66,7 @@ fn ends_sentence(chars: &[char], i: usize) -> bool {
 
 /// A title's period does not end a sentence, but the name after it starts
 /// with a capital even when the transcript is all lowercase.
-fn title_dot(chars: &[char], i: usize) -> bool {
+pub(crate) fn title_dot(chars: &[char], i: usize) -> bool {
     if chars[i] != '.' {
         return false;
     }

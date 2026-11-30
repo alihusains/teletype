@@ -1739,7 +1739,7 @@ function QualityCard({
             label="Corrections you kept"
             scope="All time"
             value={`${kept.toLocaleString()} of ${graded.toLocaleString()}`}
-            info="Changes AI Polish made that were still in the text 30 minutes later, out of all the changes it has had a chance to make. If you undo or rewrite one, it counts against Polish instead. Nothing is applied automatically from this yet; the corrections seen most often are listed as suggestions under Ready to apply below."
+            info="Changes Polish made that were still in the text 30 minutes later, out of all the changes it has had a chance to make. If you undo or rewrite one, it counts against Polish instead. Nothing is applied automatically from this yet; the corrections seen most often are listed as suggestions under Ready to apply below."
           />
         )}
         <ProfileLearningRows rows={data.learning?.profileLearnings ?? []} />
@@ -1788,7 +1788,7 @@ function QualityCard({
         </p>
         {onNavigate && (
           <Cta icon="sparkles" onClick={() => onNavigate("transforms")}>
-            Tune AI Polish
+            Tune Polish
           </Cta>
         )}
       </div>
@@ -1890,7 +1890,7 @@ function PersonalCard({
             <Cta icon="autotext" onClick={() => onNavigate("autotext")}>
               AutoText
             </Cta>
-            <Cta icon="style" onClick={() => onNavigate("style")}>
+            <Cta icon="style" onClick={() => onNavigate("transforms:style")}>
               Styles
             </Cta>
           </div>

@@ -377,9 +377,29 @@ index. These are **completed** and kept for reference.
      see `docs/windows-from-mac.md`), and **Windows tests are still
      compile-only / blocked by needle-sys LNK1143**.
    - Remaining: OCR, hotkey, tray, and the rest of the layer.
-6. **Agent mode** — voice → plan → multiple tool calls (blocked on Command
+6. **Polish and Settings consolidation** (`docs/polish-settings-spec.md`,
+   brain D054): **LANDED 2026-11-29 in the working tree, uncommitted.**
+   - Landed: one Polish screen with Style, Cleanup, Try it, Learning and
+     Advanced tabs; Style and Personalization sidebar items removed, old
+     routes aliased; Settings as General, System, Privacy and Experimental
+     tabs with collapsed Advanced areas; the Cleanup level (Off, Light,
+     Standard) as a real ceiling; style categories with Auto as the default;
+     the settings visibility registry (79 rows) with hide-not-delete and the
+     hidden-settings reset; one "Delete all learning data" control on
+     Settings > Privacy; Settings search that also finds Polish controls;
+     `tests/migration.rs` proves an old 79-key settings file loads,
+     round-trips and reads back as the right Cleanup level.
+   - Still open: **Windows parity** for the new screens (only shared UI code
+     was exercised; no Windows UI run); **model-quality evals G8 and G9**
+     (Light filler recall and Standard behaviour gate, per model); a **real
+     side-by-side against Wispr Flow** (`evals/flow-parity/flow-observed.jsonl`
+     does not exist yet, so "Flow parity" stays out of product copy).
+   - Done since: backtrack cancel-with-no-replacement (spec B3). The cancel
+     cues are "scratch that", "strike that", "forget that" and "cancel
+     that"; "never mind" is not a cancel cue.
+7. **Agent mode** — voice → plan → multiple tool calls (blocked on Command
    mode human-gate completion)
-7. **Mobile companion** — view transcripts, manage models, sync settings
+8. **Mobile companion** — view transcripts, manage models, sync settings
    (deferred until agent mode is stable)
 
 **Verification commands:**

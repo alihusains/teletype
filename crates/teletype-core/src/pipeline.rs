@@ -177,10 +177,12 @@ pub struct Pipeline<'a> {
     /// edit-distance rule). Swap for a trained model later without touching
     /// the pipeline.
     pub word_checker: &'a dyn WordChecker,
-    /// Style profiles; `active_style` is the id of the active profile.
-    /// `active_style` is only consulted when no per-app override matches the
-    /// frontmost app (see `style::resolve_style_id`).
+    /// Style profiles, the category to tone table and the per-app overrides
+    /// (B2, see `style_category::resolve_take_style`).
     pub styles: &'a StyleProfileStore,
+    /// `Settings.active_style_profile`. Only a user-made style here is used,
+    /// standing in for "Everything else" while that row is Auto; built-in
+    /// ids are ignored so Auto stays the default.
     pub active_style: &'a str,
     /// Explicit style profile id chosen for this dictation ("" = none).
     /// Wins over both per-app overrides and the global active style.
@@ -191,6 +193,11 @@ pub struct Pipeline<'a> {
     pub restore_clipboard: bool,
     /// When true, strip filler words from voice transcripts.
     pub remove_filler_words: bool,
+    /// When true, the deterministic backtrack pass resolves spoken
+    /// self-corrections ("at five, no wait, six" to "at six") in voice
+    /// transcripts. False only at Cleanup level Off, which types what was
+    /// said (see `crate::cleanup::backtrack_enabled`).
+    pub backtrack_enabled: bool,
     /// The list of filler words to remove (lowercased).
     pub filler_words: Vec<String>,
     /// How aggressively the tiered pass removes fillers (U7c): which tiers
@@ -254,6 +261,15 @@ pub struct Pipeline<'a> {
     pub polish_prompt_override: Option<String>,
 }
 
+/// Whether the take's style instruction (phrases, S1 Styling) reaches the
+/// model. Only when the model may reword: Natural, Structured, or an explicit
+/// transform. Clean (Cleanup Light) is a fix-only contract, so its style is
+/// the deterministic pass alone; Off runs no model.
+pub fn style_reaches_model(profile: crate::profile::PolishProfile, explicit: bool) -> bool {
+    use crate::profile::PolishProfile::*;
+    explicit || matches!(profile, Natural | Structured | Transform)
+}
+
 /// T5 profile-choice hook. The local bandit may only select an adjacent,
 /// learnable profile; every other case keeps the recommended default exactly.
 /// An explicit instruction-channel profile always wins (the same precedence
@@ -300,6 +316,15 @@ impl<'a> Pipeline<'a> {
         // per-app category table result runs exactly as-is.
         let resolved_profile = explicit_profile.unwrap_or(recommended_profile);
         let mut profile_reason = String::new();
+        // B2: the take's style, resolved once. Pure and total: any store and
+        // any app yield a style or "no style".
+        let take_style = crate::style_category::resolve_take_style(
+            self.styles,
+            &context,
+            self.explicit_style,
+            self.active_style,
+            self.inference.map(|p| p.model_id()),
+        );
 
         // 0.0. Scrub control characters before anything else. A NUL or other
         //      C0/C1 control can arrive from a decoder or a paste, and if it
@@ -375,8 +400,8 @@ impl<'a> Pipeline<'a> {
         //       so the model sees a resolved transcript. `raw_input` stays
         //       the raw ASR output; the resolved text becomes the input to
         //       the gate and the transform. Pure and idempotent: no
-        //       inference, no I/O.
-        let input_text = if is_voice {
+        //       inference, no I/O. Skipped at Cleanup level Off.
+        let input_text = if is_voice && self.backtrack_enabled {
             crate::transforms::backtrack::resolve_backtracks(&input_text, &self.profile.language)
         } else {
             input_text
@@ -614,28 +639,23 @@ impl<'a> Pipeline<'a> {
                                 personalization::packet::disabled()
                             };
                             let mut style = packet.style;
-                            // Style resolution order (T2.2):
-                            // 1. explicit per-dictation selection (self.explicit_style),
-                            // 2. per-app override for the frontmost app,
-                            // 3. default style for the app category (e.g. Email →
-                            //    professional, Chat → casual),
-                            // 4. the user's global active style, 5. default (none).
-                            let category_default = crate::style::default_style_for_app(
-                                &context.application_type,
-                                self.active_style,
-                            );
-                            let style_id = crate::style::resolve_style_id(
-                                &self.styles.app_style_overrides,
-                                // Bundle id first, then display name, so an
-                                // override works whether the user typed the id the
-                                // UI suggests or the app's visible name.
-                                &[&context.application_id, &context.application_name],
-                                &category_default,
-                                self.explicit_style,
-                            );
-                            for p in self.styles.active_phrases(&style_id) {
-                                if !style.contains(&p) {
-                                    style.push(p);
+                            // B2: the take's style (explicit pick, per-app
+                            // override, then the category table) reaches the
+                            // model only when the profile lets it reword.
+                            // Clean (Cleanup Light) gets the deterministic pass
+                            // alone, after the transform.
+                            let mut s1_control = self.profile.s1_control;
+                            if style_reaches_model(resolved_profile, explicit_transform.is_some()) {
+                                for p in &take_style.phrases {
+                                    if !style.contains(p) {
+                                        style.push(p.clone());
+                                    }
+                                }
+                                if let Some(styling) = take_style
+                                    .tone
+                                    .and_then(crate::style_category::StyleTone::s1_styling)
+                                {
+                                    s1_control.styling = styling;
                                 }
                             }
                             // T07: cap the dictionary terms that reach the
@@ -650,7 +670,7 @@ impl<'a> Pipeline<'a> {
                                 preferred_terms: known,
                                 user_instruction: None,
                                 language: self.profile.language.clone(),
-                                s1_control: self.profile.s1_control,
+                                s1_control,
                                 list_style: self.list_style,
                                 polish_max_change_percent: self.polish_max_change_percent,
                                 screen_terms: self.screen_terms.to_vec(),
@@ -854,6 +874,40 @@ impl<'a> Pipeline<'a> {
             (final_text, 0)
         };
         push_stage(&mut stages, EditKind::Correction, &before_snap, &final_text);
+        let before_style = final_text.clone();
+
+        // B2: deterministic style pass, last, so names the snap just fixed
+        // are protected. Runs only on automatic voice polish (never on typed
+        // text, an explicit transform, or a take the intent router skipped),
+        // never when the profile is Off (Cleanup Off, code, terminals), and
+        // only for English. It changes letter case and the final period only,
+        // so it cannot lose a word: a failed model still delivers its
+        // fallback text, styled the same way.
+        let final_text = match take_style.tone {
+            Some(tone)
+                if is_voice
+                    && explicit_transform.is_none()
+                    && transform.is_some()
+                    && !resolved_profile.is_off()
+                    && itn::should_run(&self.profile.language) =>
+            {
+                let protected: Vec<String> = self
+                    .dictionary
+                    .words
+                    .iter()
+                    .map(|w| w.word.clone())
+                    .chain(self.screen_terms.iter().cloned())
+                    .collect();
+                crate::transforms::style_format::apply_style_format(
+                    &final_text,
+                    tone,
+                    take_style.category,
+                    &protected,
+                )
+            }
+            _ => final_text,
+        };
+        push_stage(&mut stages, EditKind::Format, &before_style, &final_text);
 
         // A transform was selected but no provider was loaded: the pipeline
         // produced AutoText-only output. Flag it so the caller can tell the
@@ -1690,6 +1744,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -1751,6 +1806,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -1866,6 +1922,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -1985,6 +2042,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2043,14 +2101,16 @@ mod tests {
     }
 
     #[test]
-    fn email_app_gets_professional_default_without_override() {
-        // Gmail (Email), global active style is concise, no override:
-        // the category default (professional) must be injected, not concise.
+    fn email_app_gets_auto_by_default_without_override() {
+        // B2: Gmail (Email), the shipped built-in global style (concise), no
+        // override: the Email category's default, Auto, is injected. Neither
+        // the old professional category default nor concise leaks in.
         let prompt = prompt_seen_for(normalize("com.google.gmail", "Gmail"), "style-concise", "");
         assert!(
-            prompt.contains("use a professional tone"),
-            "professional default missing: {prompt}"
+            prompt.contains("keep the speaker's own tone"),
+            "Auto default missing: {prompt}"
         );
+        assert!(!prompt.contains("use a professional tone"));
         assert!(!prompt.contains("be concise"));
     }
 
@@ -2085,6 +2145,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2110,7 +2171,7 @@ mod tests {
         pipeline.run(input, None);
         let prompt = llm.captured.lock().unwrap().take().unwrap();
         assert!(
-            prompt.contains("keep a friendly, casual tone"),
+            prompt.contains("keep a relaxed, friendly tone"),
             "override (casual) missing: {prompt}"
         );
         assert!(!prompt.contains("use a professional tone"));
@@ -2130,15 +2191,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_app_type_keeps_global_active_style() {
-        // Regression guard: an unclassified app with no override uses the
-        // global active style exactly as before.
+    fn unknown_app_type_gets_the_everything_else_style() {
+        // B2: an unclassified app resolves to Everything else (Auto by
+        // default). A built-in global style no longer stands in for it.
         let prompt = prompt_seen_for(ApplicationContext::unknown(), "style-concise", "");
         assert!(
-            prompt.contains("be concise"),
-            "active style missing: {prompt}"
+            prompt.contains("keep the speaker's own tone"),
+            "Everything else style missing: {prompt}"
         );
-        assert!(!prompt.contains("use a professional tone"));
+        assert!(!prompt.contains("be concise"));
     }
 
     #[test]
@@ -2174,6 +2235,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2202,10 +2264,10 @@ mod tests {
             !prompt.contains("greet with 'Hi'"),
             "preference phrase leaked into the prompt with personalization off: {prompt}"
         );
-        // The active style is not a preference: it must still be present.
+        // The take's style is not a preference: it must still be present.
         assert!(
-            prompt.contains("be concise"),
-            "active style dropped while personalization is off: {prompt}"
+            prompt.contains("keep the speaker's own tone"),
+            "style dropped while personalization is off: {prompt}"
         );
     }
 
@@ -2236,6 +2298,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2310,6 +2373,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: true,
+            backtrack_enabled: true,
             filler_words: vec!["um".into()],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2390,6 +2454,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: true,
+            backtrack_enabled: true,
             filler_words: vec!["um".into()],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2480,6 +2545,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2542,6 +2608,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2641,6 +2708,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2701,6 +2769,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2755,6 +2824,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2824,6 +2894,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2908,6 +2979,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -2966,6 +3038,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3455,6 +3528,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3516,6 +3590,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: true,
+            backtrack_enabled: true,
             filler_words: vec!["um".into()],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3604,6 +3679,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: true,
+            backtrack_enabled: true,
             filler_words: vec!["um".into()],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3675,6 +3751,7 @@ mod tests {
                 auto_apply: true,
                 restore_clipboard: true,
                 remove_filler_words: false,
+                backtrack_enabled: true,
                 filler_words: vec![],
                 filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
                 token_sink: None,
@@ -3772,7 +3849,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_app_uses_global_active_style_in_pipeline() {
+    fn unknown_app_uses_everything_else_not_a_builtin_global_style() {
         let mut store = crate::style::StyleProfileStore::with_built_ins();
         store
             .set_app_style_override("gmail", "style-casual")
@@ -3785,7 +3862,9 @@ mod tests {
             "style-professional",
             "",
         );
-        assert!(prompt.contains("use a professional tone"));
+        // B2: a built-in global pick is ignored; Everything else is Auto.
+        assert!(prompt.contains("keep the speaker's own tone"));
+        assert!(!prompt.contains("use a professional tone"));
         assert!(!prompt.contains("contractions are fine"));
     }
 
@@ -3808,6 +3887,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3859,6 +3939,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: true,
+            backtrack_enabled: true,
             filler_words: vec!["um".into(), "uh".into(), "like".into()],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -3941,6 +4022,7 @@ mod tests {
                 auto_apply: false,
                 restore_clipboard: true,
                 remove_filler_words: true,
+                backtrack_enabled: true,
                 filler_words: vec!["um".into()],
                 filler_strength: strength,
                 restore_emoji: false,
@@ -4029,6 +4111,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             dictionary: &DICT,
@@ -4125,6 +4208,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             dictionary: &DICT,
@@ -4214,6 +4298,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4293,6 +4378,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4363,6 +4449,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4428,6 +4515,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4491,6 +4579,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4552,6 +4641,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4608,6 +4698,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4708,6 +4799,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4777,6 +4869,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4830,6 +4923,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -4892,6 +4986,7 @@ mod tests {
             auto_apply: false,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -5015,6 +5110,7 @@ mod tests {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: crate::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,

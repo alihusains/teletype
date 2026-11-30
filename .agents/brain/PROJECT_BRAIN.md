@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.2.23 head=2ad4a7f updated=2026-11-28 -->
+<!-- brain-freshness: version=v0.3.0 head=c92da8b updated=2026-11-29 -->
 
 This file is the durable working memory for this project.
 
@@ -25,6 +25,21 @@ Feature-rich and working on macOS. **Do not describe the product as "at parity
 with Wispr Flow"**: the honest position is measured per-axis, and the platform,
 language, and streaming-preview gaps are real. `usp.md` §3/§4 is the current
 verified competitive sheet.
+
+**Update 2026-11-29 (Polish and Settings consolidation, D054):** the working
+tree on top of `v0.3.0` (`c92da8b`, uncommitted) replaces the AI Polish, Style
+and Personalization sidebar items with one **Polish** screen (screen id stays
+`transforms`) that has five tabs: Style, Cleanup, Try it, Learning, Advanced
+(`ui/src/screens/polish/**`). Settings is four tabs: General, System, Privacy,
+Experimental (`ui/src/settings/tabs/**`). `StylesScreen.tsx`,
+`PersonalizationScreen.tsx`, the temporary `PolishMovingArea.tsx` and almost
+all of `DictationPolishSections.tsx` are deleted; old routes `style` and
+`personalization` are aliases in `polishRoutes.ts`. Exactly one "Delete all
+learning data" control exists (Settings > Privacy). Settings search
+(`ui/src/settings/settingsIndex.ts`) also finds every `polish/*` registry row
+and navigates to `transforms:<tab>`. Spec and work breakdown:
+`docs/polish-settings-spec.md`. Not measured: model quality per Cleanup level
+(G8/G9), a real side-by-side against Wispr Flow, and Windows UI paths.
 
 **Update 2026-11-25 (docs consolidation):** all scattered root-level roadmap,
 plan, audit, and bug-fix files were consolidated into a single `ROADMAP.md`
@@ -358,14 +373,15 @@ App boots clean into running state (LLM s1-mini warm in ≈0.53 s; no crash repo
 
 ---
 
-**Current work topology (2026-11-27):** this checkout is `main` @ `08fb3dd`,
-one commit ahead of `origin/main` @ `b22fa2b`. Seven `advisor/*` worktrees
-(`advisor/001-clipboard-restore` through `advisor/007-stale-docs`) live under
-`.local/share/opencode/worktree/cb8e2e`; four `omp/*` worktrees
-(`backtrack`, `diff-card`, `polish-retention`, `zero-edit`) live under
-`teletype-wt`, all at `e1fd01f`. No `refactor`, `feat/beat-wispr`, or release
-worktrees remain. The 2026-10-19 multi-branch topology below is historical
-provenance only — do not act on it as current state.
+**Current work topology (2026-11-29):** this checkout is `main` @ `c92da8b`
+(tag `v0.3.0`, 2026-11-28) with a large uncommitted working tree: the Polish
+and Settings consolidation (D054), the Cleanup level backend
+(`crates/teletype-core/src/cleanup.rs`), style categories
+(`style_category.rs`, `commands/style_categories.rs`), backtrack on/off and
+`SettingsPatch` completion. `git worktree list` shows only this checkout; the
+`advisor/*` and `omp/*` worktrees recorded on 2026-11-27 are gone. The
+2026-10-19 multi-branch topology below is historical provenance only; do not
+act on it as current state.
 
 **Historical work topology (2026-10-19, v0.2.7 line):** one governing plan; the execution branch is FF-merged into `main` and tagged `v0.2.7`.
 
@@ -577,7 +593,8 @@ no recommendation may change until it is recorded.
 | `crates/teletype-core/` | Pure business logic | `pipeline.rs`, `state.rs`, `llm.rs`, `transforms/`, `autotext/`, `personalization/`, `context/` |
 | `crates/teletype-inference/` | LLM providers + catalog | `server.rs`, `openai_compat.rs`, `catalog.rs`, `llama.rs` (stub) |
 | `crates/teletype-desktop/` | Tauri app shell | `lib.rs`, `commands.rs`, `dictation.rs` + `dictation/` (controller, session, tests, stages), `overlay.rs`, `secrets.rs`, `fn_tap.m` |
-| `ui/` | React frontend | `src/App.tsx`, `src/pill.tsx`, `src/screens/` (13 screens) |
+| `ui/` | React frontend | `src/App.tsx`, `src/pill.tsx`, `src/screens/` (sidebar screens; Polish is `TransformsScreen.tsx` + `screens/polish/` with `polishRoutes.ts` and one folder per tab: `style/`, `cleanup/`, `learning/`, `advanced/`), `src/settings/` (`tabs/` holds the four Settings tabs; `settingsIndex.ts` is the search index for Settings and Polish) |
+| Settings visibility | Which `Settings` field is shown where | `crates/teletype-desktop/src/commands/settings_registry.rs` (79 rows, tally-tested), guarded by `tests/settings_reachability.rs`, `teletype-core/tests/ipc_contract.rs` and `ui/src/settings/settingsSearch.test.ts` |
 | `docs/` | Architecture reference | `architecture.md` |
 | `scripts/` | llama-server build | `build-llama-server.sh` |
 | Root docs | Plans and status | `README.md` (public README), `PRODUCT.md`, `usp.md` (competitive sheet), `ROADMAP.md` (consolidated roadmap + plans + bug records, 2026-11-25). `roadmap.md`, `prompt.md` and `T2.1-plan.md` are **gitignored, local-only** — absent from a fresh clone |
@@ -2965,6 +2982,60 @@ regressions for switches before paste, during optimistic paste, and before
 typed/set-value fallback. Full `cargo test -p teletype-core` and
 `cargo test -p teletype-desktop --lib`.
 
+### Decision D054
+
+**Title:** One Polish home and four Settings tabs; the Cleanup level is a ceiling; hide, do not delete
+
+**Date:** 2026-11-29
+
+**Status:** accepted (implemented in the working tree on top of `v0.3.0`, uncommitted)
+
+**Decision:**
+1. Polish has one home: the Polish screen (id `transforms`) with tabs Style,
+   Cleanup, Try it, Learning, Advanced. The Style and Personalization sidebar
+   items and screens are gone; their routes are aliases
+   (`ui/src/screens/polish/polishRoutes.ts`).
+2. Settings is four tabs: General, System, Privacy, Experimental. Each tab
+   keeps rarely changed rows in a collapsed Advanced area.
+3. The Cleanup level (Off, Light, Standard) is a view over
+   `remove_filler_words`, `filler_strength` and `polish_profile`, not a new
+   persisted field (`teletype-core/src/cleanup.rs`). It is a **ceiling**: the
+   category table and the learning bandit resolve first, then `cap_profile`
+   clamps the result, so Off cannot be overridden by a per-app row or a
+   learned profile. Off stops only fillers, backtrack and the model;
+   dictionary, number formatting and spoken punctuation stay on.
+4. Default polish is Standard with an Auto style ("Match my tone") rather
+   than a fixed Formal or Casual.
+5. Hide, never delete: every `Settings` field has one row in
+   `commands/settings_registry.rs` (Visible, Merged, FeatureScreen, Advanced,
+   Internal, Auto). A hidden field keeps its saved value and is still read;
+   Polish Advanced and Settings Advanced show "N hidden settings differ from
+   the defaults" with a reset. The on-disk format is unchanged
+   (`tests/migration.rs`, `settings-v0.3.0-all-keys.json`).
+6. Flow parity is measured, not claimed. Product copy must not say "Flow
+   parity" until `evals/flow-parity/` and a recorded side-by-side run exist.
+
+**Context:**
+Settings was one flat scroll and polish controls lived on three screens, with
+five settings that had two controls each. A global polish profile of Off did
+not stop polish (spec finding F1). Owner decisions Q1 to Q5 are in
+`docs/polish-settings-spec.md`.
+
+**Alternatives considered:**
+Keep Style as its own sidebar item like Flow does (rejected by the owner, Q5;
+re-adding it is a one-line nav change). Write Off as a plain
+`polish_profile = off` (rejected: F1). Delete unused fields (rejected: users
+would silently lose saved values, and the guards reject a field with no
+reader anyway).
+
+**Evidence / source:**
+`docs/polish-settings-spec.md` (sections A to H). Verified 2026-11-29:
+`npx vitest run` 742 passed, `npx tsc --noEmit` clean,
+`cargo test -p teletype-desktop --test settings_reachability --test migration`
+(1 + 23 passed), `cargo test -p teletype-core --test ipc_contract` (11 passed),
+`cargo test -p teletype-desktop --lib settings_registry` (8 passed). Still open: Windows
+UI parity, model-quality evals G8/G9, a real Flow comparison.
+
 ## 8. Known constraints
 
 Record constraints that future agents must know.
@@ -3387,6 +3458,7 @@ Keep only the most important summaries and links to detailed learnings.
 
 | L099 | **Polish formatting is a code layer, not a prompt promise.** Small models ignore generic capitalization advice (L059) and card-locked cleanup prompts cannot be reprompted, so transforms/capitalization.rs and transforms/agreement.rs run at the engine exit for accepted Polish results: sentence-start capitals after .?!, ellipsis, newlines and quotes (protecting abbreviations/initials/decimals/domains), plus a closed set of unambiguous subject-verb fixes (she don't -> she doesn't, I has -> I have). The 2B/0.8B prompts now name tense/agreement with inline examples; fallback stays byte-for-byte. All bindings moved into one Shortcuts section inside Settings, with read-only links elsewhere. | polish / transforms / settings | candidate (unit + integration tests, no live model A/B yet) | learnings/2026-11-24-polish-formatting-is-a-code-layer.md |
 | L100 | **A tray app that hides its window on close must handle `tauri::RunEvent::Reopen`, or the Dock icon does nothing.** `CloseRequested` on `main` is `prevent_close()` + `hide()`, so the app keeps running with no window; macOS reports the Dock-icon click as `Reopen`, and with no branch for it the click was dropped — the app looked hung ("never comes to the foreground") while being perfectly healthy. `single_instance` only fires on a *second launch*. Fix: `Reopen` unminimizes/shows/focuses `main` and, when `hotkey_liveness::hotkey_live(&configured_hotkey)` is `Some(false)`, calls `permission_watch::reregister_hotkey_now`, so returning to the app also repairs a hotkey the watcher rate-limits to one recovery per episode. Context: the reported pre-release (v0.2.21) also carries L095's main-thread freeze, whose fix is contained in `v0.2.22` only. | desktop / lib.rs windows + run hook | verified (code read, compiles, 649 lib tests; Dock click not exercised) | `learnings/2026-11-25-hidden-window-dock-click-did-nothing.md` |
+| L101 | **A contract-test row can go silently vacuous when the UI file it names moves.** `ipc_contract.rs` contract_03 skips a row whose TS file exists but does not declare the interface (`continue`), so repointing a row at the wrong file keeps the suite green while checking nothing. Repoint each row to the file that declares the type, replace rows whose type has no UI consumer left, and prove each touched row with one mutation. | tests / ipc_contract | verified (mutation run 2026-11-29) | `learnings/2026-11-29-guard-rows-can-go-vacuous-when-files-move.md` |
 
 ---
 
@@ -3483,7 +3555,9 @@ The brain must describe the checkout it sits in, not a historical snapshot.
   ("no brain change needed"). Do not manufacture entries, and do not leave a
   known-stale section standing because it was not in the diff.
 - Recorded IDs are unique: D001–D043 plus D044 (Notetaker), D045 (fetched
-  model weights), D046–D053 (Sentry, no-unload rule, and later decisions).
+  model weights), D046–D054 (Sentry, no-unload rule, and later decisions;
+  D054 is the Polish and Settings consolidation. D044 is not a polish
+  decision, whatever older briefs say).
   A duplicate ID or a
   reference to a decision that does not match its block is a defect to fix on
   sight (see the D011/D016/D017/D020 corrections made 2026-11-19).
@@ -3514,6 +3588,7 @@ Do not add:
 | 2026-11-25 | Docs consolidation: 37 scattered root-level files (roadmaps, plans, audits, bug records, style refs) merged into `ROADMAP.md` and deleted. Brain updated: freshness marker → `8746c1c`; §5 repo map root-docs row → `ROADMAP.md`; §11 Q005 → resolved; §12 planning-docs source row → `ROADMAP.md`; §13 plan-of-record row → `ROADMAP.md`; §13 QA-audit row → `ROADMAP.md` §11; §14 decision-ID range → D001–D052. References in `README.md`, `PRODUCT.md`, `plans/README.md`, `.agents/agents/teletype-product-manager.md`, and 4 `tasks/` files updated to point at `ROADMAP.md`. Untracked learning `2026-11-25-hidden-window-dock-click-did-nothing.md` (L100) still needs to be committed or resigned. |
 | 2026-11-26 | Plans 001–021 all DONE (17 commits on main @ `11a2dc7`). Cherry-picked batch 1 (001–007) from `advisor/*` branches. Batch 3 (014–018): engine pins in notices + pin check (11 checks), updater aligned to 2.13.3 + plugin version check, `@tauri-apps/cli` exact-pinned, `eprintln!` → `tracing` in audio callbacks. Batch 4 (019–021): FTS5 history search (use `bundled` not `bundled-full` — the latter breaks FTS5 DDL), last-dictation timing panel in Developer tab, Windows `DeliveryIo` seam (enigo + arboard; cross-compile unverified). Freshness marker → `11a2dc7`. |
 | 2026-11-27 | Full health review after critical-fix work: current branch is `main` @ `08fb3dd` (ahead of origin by one commit), one primary checkout plus 11 additional local worktrees; generated agent adapters 24/24 current; decision IDs unique through D053. Added D053: recorded delivery target must be revalidated at the injection seam. Per-entry history removal now awaits durable SQLite acknowledgment before memory/recording cleanup. Updated L038/L087 with regression evidence; nine existing candidate learnings remain candidates because their stated live/human promotion evidence is outstanding. |
+| 2026-11-29 | P3-3 to P3-5 of the Polish and Settings consolidation: added **D054**, learning **L101**; freshness marker → `v0.3.0` / `c92da8b`; status update, current-work topology (2026-11-29) and §5 repo map (Polish tabs, Settings tabs, settings visibility registry) refreshed; §14 decision-ID range → D001–D054. |
 
 ## 15. Future company brain hook
 

@@ -1,0 +1,12 @@
+{"id": "g08-001", "input": "um the deploy went out this morning", "expected": "The deploy went out this morning.", "notes": "filler um removed; content preserved; sentence capitalized with final period"}
+{"id": "g08-002", "input": "uh so we need to fix the login bug", "expected": "We need to fix the login bug.", "notes": "fillers uh and so removed; content preserved"}
+{"id": "g08-003", "input": "like the client approved the contract", "expected": "The client approved the contract.", "notes": "filler like removed; content preserved"}
+{"id": "g08-004", "input": "um the quarterly review moved to next tuesday", "expected": "The quarterly review moved to next Tuesday.", "notes": "filler removed; day name capitalized; content preserved"}
+{"id": "g08-005", "input": "so basically the incident was resolved", "expected": "The incident was resolved.", "notes": "fillers so basically removed; content preserved"}
+{"id": "g08-006", "input": "uh the new onboarding flow reduces setup time", "expected": "The new onboarding flow reduces setup time.", "notes": "filler uh removed; content preserved"}
+{"id": "g08-007", "input": "um and uh we should review the security patch", "expected": "We should review the security patch.", "notes": "multiple fillers removed; content preserved"}
+{"id": "g08-008", "input": "like the migration plan is ready for sign off", "expected": "The migration plan is ready for sign off.", "notes": "filler like removed; content preserved"}
+{"id": "g08-009", "input": "um the api limits are fine for the beta", "expected": "The API limits are fine for the beta.", "notes": "filler removed; acronym capitalized; content preserved"}
+{"id": "g08-010", "input": "so the team delivered the report on schedule", "expected": "The team delivered the report on schedule.", "notes": "filler so removed; content preserved"}
+{"id": "g08-011", "input": "uh we have three servers in us east one", "expected": "We have three servers in US East One.", "notes": "filler removed; region name capitalized; content preserved"}
+{"id": "g08-012", "input": "um the customer renewal came through", "expected": "The customer renewal came through.", "notes": "filler um removed; content preserved"}

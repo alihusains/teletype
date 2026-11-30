@@ -1,14 +1,17 @@
 /**
- * P7.8 — Settings "Learning" section: the three learning toggles, the
- * disabled Contacts-import row, and the destructive "Delete all learning
- * data" action wired to the delete_learning_data command.
+ * Learning in Settings after the Polish consolidation (spec B2, P3-3): the
+ * learning switches and Contacts import live on Polish > Learning, and
+ * Settings > Privacy holds the one destructive "Delete all learning data"
+ * action, wired to the delete_learning_data command behind a confirm, with a
+ * visible failure state.
  *
  * Uses the same Tauri-mock harness as smoke.test.tsx / a11y.test.tsx.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import SettingsScreen from "../screens/SettingsScreen";
+import { openAdvanced, openTab } from "./settingsTabsHarness";
 import { mockInvokeResponses, mockListenCapture, resetTauriMocks } from "./tauriMock";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -98,6 +101,8 @@ const SETTINGS_MOCK = {
 
 const BASE_INVOQUES: Record<string, unknown> = {
   get_settings: SETTINGS_MOCK,
+  save_settings: SETTINGS_MOCK,
+  update_settings_patch: SETTINGS_MOCK,
   list_input_devices: [],
   list_style_profiles: [],
   get_app_language_overrides: {},
@@ -119,67 +124,81 @@ async function renderSettings() {
   return utils;
 }
 
-function savedSettings(call: number): Record<string, unknown> | undefined {
-  const calls = vi.mocked(invoke).mock.calls.filter((c) => c[0] === "save_settings");
-  const c = calls[call];
-  return c ? (c[1] as { settings: Record<string, unknown> }).settings : undefined;
+const deleteCalls = () => vi.mocked(invoke).mock.calls.filter((c) => c[0] === "delete_learning_data");
+
+async function renderPrivacy(extra: Record<string, unknown>) {
+  mockInvokeResponses({ ...BASE_INVOQUES, ...extra });
+  mockListenCapture();
+  render(<SettingsScreen active={false} />);
+  await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+  openTab("Privacy");
 }
 
-describe("Settings Learning section (P7.8)", () => {
+describe("Learning in Settings (spec B2, P3-3)", () => {
+  let confirmSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+  });
   afterEach(() => {
     cleanup();
     resetTauriMocks();
+    confirmSpy.mockRestore();
   });
 
-  it("renders the learning toggle, the working Contacts import, and the delete button", async () => {
+  it("has no learning switches or Contacts import, and exactly one delete action, on Privacy", async () => {
     await renderSettings();
-    expect(screen.getByText("Learn from my edits")).toBeTruthy();
-    expect(screen.getByText("Import from Contacts…")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Import" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete all learning data" })).toBeTruthy();
+    for (const tab of ["General", "System", "Privacy", "Experimental"]) {
+      openTab(tab);
+      if (tab === "General" || tab === "System") openAdvanced();
+      expect(screen.queryByRole("switch", { name: "Learn from my edits" })).toBeNull();
+      expect(screen.queryByText("Import from Contacts…")).toBeNull();
+      const deletes = screen.queryAllByRole("button", { name: "Delete all learning data" });
+      expect(deletes, tab).toHaveLength(tab === "Privacy" ? 1 : 0);
+    }
   });
 
   it("shows no control for a setting the engine never reads", async () => {
-    // Both rows were removed rather than left saving a value nothing consumes;
-    // the fields stay in the Settings shape because the backend persists them.
     await renderSettings();
-    expect(screen.queryByText("Learn names from screen")).toBeNull();
-    expect(screen.queryByText(/Keep audio for self-tests/)).toBeNull();
-    expect(screen.queryByText("Coming in a later release")).toBeNull();
+    for (const tab of ["General", "System", "Privacy", "Experimental"]) {
+      openTab(tab);
+      if (tab === "General" || tab === "System") openAdvanced();
+      expect(screen.queryByText("Undo window for learned words")).toBeNull();
+      expect(screen.queryByText("Learn names from screen")).toBeNull();
+      expect(screen.queryByText(/Keep audio for self-tests/)).toBeNull();
+    }
   });
 
-  it("toggling a learning checkbox saves the flipped flag", async () => {
-    await renderSettings();
-    const toggle = screen.getByRole("switch", { name: "Learn from my edits" });
-    toggle.click();
-    await waitFor(() => {
-      const saved = savedSettings(0);
-      expect(saved).toBeTruthy();
-      expect(saved!.learnFromEdits).toBe(false);
-      // The other two flags survive the round trip untouched.
-      expect(saved!.learnNamesFromScreen).toBe(true);
-      expect(saved!.keepAudioForSelfTests).toBe(false);
-    });
+  it("does nothing when the confirm is cancelled", async () => {
+    await renderPrivacy({ delete_learning_data: null });
+    confirmSpy.mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "Delete all learning data" }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(deleteCalls()).toHaveLength(0);
+    expect(screen.queryByText("Learning data deleted.")).toBeNull();
   });
 
-  it("deleting learning data confirms, invokes the command, and shows a note", async () => {
-    // The delete command is not in the base mock: program it per-test.
-    mockInvokeResponses({ ...BASE_INVOQUES, delete_learning_data: null });
-    // The screen subscribes to runtime-status; without a capture `listen`
-    // returns undefined and `useTauriEvent` throws on mount.
-    mockListenCapture();
-    render(<SettingsScreen active={false} />);
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    screen.getByRole("button", { name: "Delete all learning data" }).click();
-    await waitFor(() => {
-      const calls = vi.mocked(invoke).mock.calls.filter(
-        (c) => c[0] === "delete_learning_data"
-      );
-      expect(calls).toHaveLength(1);
+  it("confirms with copy that names only what the command deletes, then deletes and says so", async () => {
+    await renderPrivacy({ delete_learning_data: null });
+    fireEvent.click(screen.getByRole("button", { name: "Delete all learning data" }));
+    await waitFor(() => expect(deleteCalls()).toHaveLength(1));
+    expect(await screen.findByText("Learning data deleted.")).toBeTruthy();
+    const copy = String(confirmSpy.mock.calls[0][0]);
+    expect(copy).toMatch(/every word Teletype learned from your edits/);
+    expect(copy).toMatch(/edit history/);
+    // delete_learning_data removes the learning store only: the profile's
+    // rules and the user's own dictionary words survive it.
+    expect(copy).toMatch(/Learned rules, the words you added to the dictionary yourself/);
+    expect(copy).toMatch(/not affected/);
+  });
+
+  it("shows the failure, with a retry, when the delete is refused", async () => {
+    await renderPrivacy({
+      delete_learning_data: () => {
+        throw new Error("file busy");
+      },
     });
-    expect(await screen.findByText(/Learning data deleted/i)).toBeTruthy();
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    confirmSpy.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Delete all learning data" }));
+    expect(await screen.findByText(/Delete all learning data did not save: file busy/)).toBeTruthy();
+    expect(screen.queryByText("Learning data deleted.")).toBeNull();
   });
 });

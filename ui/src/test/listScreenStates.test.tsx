@@ -1,6 +1,6 @@
 // claim: ui-behavior
 /**
- * The app states the three list screens (AutoText, Transforms, Styles) used
+ * The app states the list screens (AutoText, Transforms) used
  * to swallow, proven screen by screen (audit docs/app-states-audit.md):
  *
  *  - A-3: a rejected read renders LoadFailed with a retry, never the empty
@@ -20,8 +20,14 @@ import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { displayHotkey } from "../components/HotkeyRecorder";
 import AutoTextScreen from "../screens/AutoTextScreen";
 import TransformsScreen from "../screens/TransformsScreen";
-import StylesScreen from "../screens/StylesScreen";
 import { mockListenCapture, resetTauriMocks } from "./tauriMock";
+
+// Presets, the shortcut-only switch and the prompt editor live behind the
+// Polish screen's collapsed Advanced tab (spec B1, P2-6).
+function renderTransformsAdvanced() {
+  render(<TransformsScreen defaultTab="advanced" />);
+  fireEvent.click(screen.getByRole("button", { name: "Advanced settings" }));
+}
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -54,15 +60,6 @@ const SNIPPET = {
   enabled: true,
   scope: "everywhere",
   createdAt: 0,
-};
-
-const CUSTOM_STYLE = {
-  id: "custom-1",
-  name: "Work voice",
-  description: "For Slack",
-  stylePhrases: ["clear"],
-  createdAt: 0,
-  updatedAt: 0,
 };
 
 /**
@@ -217,12 +214,12 @@ describe("A-2 AutoText: a rejected enabled-toggle reverts to its previous state"
   });
 });
 
-describe("A-6 Transforms: a rejected auto-apply toggle reverts to its previous state", () => {
+describe("A-6 Transforms: a rejected shortcut-only switch reverts to its previous state", () => {
   it("shows the switch once the settings read lands, and reverts it on rejection", async () => {
     mockListenCapture();
     let rejectSave = false;
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "save_settings" && rejectSave) throw new Error("disk full");
+      if (cmd === "update_settings_patch" && rejectSave) throw new Error("disk full");
       switch (cmd) {
         case "list_transforms":
           return [
@@ -239,6 +236,8 @@ describe("A-6 Transforms: a rejected auto-apply toggle reverts to its previous s
           ];
         case "get_settings":
           return { autoApplyTransform: true, listStyle: "bullets", polishRules: {}, polishCustomInstructions: [] };
+        case "get_hidden_settings_diff":
+          return [];
         case "get_runtime_status":
           return {
             speech: { state: "ready", label: "Speech", modelId: "t", detail: "ready", blocking: false },
@@ -248,51 +247,21 @@ describe("A-6 Transforms: a rejected auto-apply toggle reverts to its previous s
           return null;
       }
     });
-    render(<TransformsScreen />);
+    renderTransformsAdvanced();
 
-    const box = await screen.findByRole("switch", { name: /Polish every dictation automatically/ });
-    expect((box as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
+    const box = await screen.findByRole("switch", { name: /Only polish when I press a shortcut/ });
+    expect((box as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
 
     rejectSave = true;
     fireEvent.click(box);
     await waitFor(() => expect(screen.getByText(/did not save/)).toBeTruthy());
     expect(screen.getByText(/disk full/)).toBeTruthy();
-    // The rejected flip went back to the saved value.
+    // The rejected flip went back to the saved value, and no whole-document
+    // save was tried.
     await waitFor(() =>
-      expect((box as HTMLButtonElement).getAttribute("aria-checked")).toBe("true"),
+      expect((box as HTMLButtonElement).getAttribute("aria-checked")).toBe("false"),
     );
-  });
-});
-
-describe("A-1 Styles: a rejected delete keeps the style row and shows the error", () => {
-  it("restores the row and surfaces WriteFailed when delete_style_profile rejects", async () => {
-    vi.mocked(confirm).mockResolvedValue(true);
-    mockListenCapture();
-    program(
-      {
-        list_style_profiles: [CUSTOM_STYLE],
-        get_settings: { activeStyleProfile: "custom-1" },
-        get_profile: { s1Control: { styling: "semi-formal", structure: "lists", context: "general" } },
-        style_resolution: {
-          profile: { styleId: "custom-1", styleName: "Work voice", winner: true, note: "custom" },
-          effectivePhrases: ["clear"],
-          capability: { modelId: "fast", label: "Fast", fixedBehavior: false },
-        },
-        get_app_style_overrides: {},
-      },
-      { delete_style_profile: "styles locked" },
-    );
-    render(<StylesScreen />);
-
-    await waitFor(() => expect(screen.getByText("Work voice")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Delete style Work voice" }));
-
-    await waitFor(() =>
-      expect(screen.getByText(/styles locked/)).toBeTruthy(),
-    );
-    expect(screen.getByText(/did not save/)).toBeTruthy();
-    // The row is back: a rejected delete is not a delete.
-    expect(screen.getByText("Work voice")).toBeTruthy();
+    expect(vi.mocked(invoke).mock.calls.some((c) => c[0] === "save_settings")).toBe(false);
   });
 });
 
@@ -326,12 +295,12 @@ describe("A-1 Transforms: rejected preset writes name the failure instead of van
       },
       reject,
     );
-    render(<TransformsScreen />);
+    renderTransformsAdvanced();
   }
 
   it("keeps the create modal open and names the failure when create_transform rejects", async () => {
     renderTransforms({ create_transform: "disk full" });
-    await waitFor(() => expect(screen.getByText("Meeting notes")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("Meeting notes").length).toBeGreaterThan(0));
 
     fireEvent.click(screen.getByRole("button", { name: /Create your own/ }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Standup" } });
@@ -350,7 +319,7 @@ describe("A-1 Transforms: rejected preset writes name the failure instead of van
   it("keeps the preset and names the failure when delete_transform rejects", async () => {
     vi.mocked(confirm).mockResolvedValue(true);
     renderTransforms({ delete_transform: "store locked" });
-    await waitFor(() => expect(screen.getByText("Meeting notes")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("Meeting notes").length).toBeGreaterThan(0));
 
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
@@ -360,12 +329,13 @@ describe("A-1 Transforms: rejected preset writes name the failure instead of van
       expect(text).toContain("store locked");
     });
     // The card is still listed: a rejected delete is not a delete.
-    expect(screen.getByText("Meeting notes")).toBeTruthy();
+    expect(screen.getAllByText("Meeting notes").length).toBeGreaterThan(0);
+    expect(document.querySelector("[aria-pressed]")?.textContent).toContain("Meeting notes");
   });
 
   it("shows the card shortcut with the same formatting as the status line", async () => {
     renderTransforms();
-    await waitFor(() => expect(screen.getByText("Meeting notes")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByText("Meeting notes").length).toBeGreaterThan(0));
 
     // The kbd on the card and the status line sentence both go through
     // displayHotkey, so the same binding cannot read two different ways.
@@ -395,7 +365,7 @@ describe("Prompt Engineer: the card shows the 10-section example and a customize
         llm: { state: "none", label: "LLM", modelId: "t", detail: "not loaded", blocking: false },
       },
     });
-    render(<TransformsScreen />);
+    renderTransformsAdvanced();
 
     // Wait for the transform list to load (the card name appears).
     await waitFor(() => expect(screen.getAllByText("Prompt Engineer").length).toBeGreaterThan(0));
@@ -404,14 +374,17 @@ describe("Prompt Engineer: the card shows the 10-section example and a customize
     const peCard = screen.getAllByRole("button", { name: /Prompt Engineer/ })[0];
     fireEvent.click(peCard);
 
-    // The example block renders with the struck-through input and the first heading.
+    // The example block lives on the Try it tab and follows the preset picked
+    // under Advanced.
+    fireEvent.click(screen.getByRole("tab", { name: "Try it" }));
     await waitFor(() => expect(screen.getByText("Example of transformed text")).toBeTruthy());
     expect(screen.getByText(/I need help writing product descriptions/)).toBeTruthy();
     expect(screen.getByText("Title")).toBeTruthy();
     expect(screen.getByText("Role & stance")).toBeTruthy();
 
-    // Open the Advanced disclosure to reveal the customize editor.
-    fireEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+    // Back on Advanced (still expanded: tab bodies keep their state), the
+    // customize editor sits under "Presets and shortcuts".
+    fireEvent.click(screen.getByRole("tab", { name: "Advanced" }));
     await waitFor(() => expect(screen.getByText("Customize prompt")).toBeTruthy());
     const textarea = screen.getByRole("textbox", { name: /customize prompt/i }) ??
       document.querySelector("textarea[style*='monospace']");
@@ -438,7 +411,7 @@ describe("Prompt Engineer: the card shows the 10-section example and a customize
         llm: { state: "loaded", label: "LLM", modelId: "s1-mini", detail: "loaded", blocking: false },
       },
     });
-    render(<TransformsScreen />);
+    renderTransformsAdvanced();
 
     // s1-mini is a transcript cleaner: the eval scored it 0/10 on the
     // Prompt Engineer headings, so the card must say the preset needs a

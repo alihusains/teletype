@@ -245,6 +245,7 @@ impl Fixture {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: !self.filler_words.is_empty(),
+            backtrack_enabled: true,
             filler_words: self.filler_words.clone(),
             filler_strength: self.filler_strength,
             restore_emoji: true,
@@ -294,6 +295,7 @@ impl Fixture {
             auto_apply: true,
             restore_clipboard: true,
             remove_filler_words: false,
+            backtrack_enabled: true,
             filler_words: vec![],
             filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
             restore_emoji: false,
@@ -533,6 +535,7 @@ fn journey_03c_an_explicitly_requested_transform_actually_runs() {
         auto_apply: true,
         restore_clipboard: true,
         remove_filler_words: true,
+        backtrack_enabled: true,
         filler_words: fx.filler_words.clone(),
         filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
         restore_emoji: true,
@@ -1748,13 +1751,15 @@ fn journey_14b_per_app_language_overrides_do_not_leak() {
 
 #[test]
 fn journey_14c_a_style_override_for_one_app_does_not_leak() {
+    // "email" is a reserved style category key (B2), so the app is keyed by
+    // its name, Mail.
     use teletype_core::style::resolve_style_id_for_key;
     let mut store = StyleProfileStore::with_built_ins();
     store
-        .set_app_style_override("Email", "style-professional")
+        .set_app_style_override("Mail", "style-professional")
         .expect("set override");
     assert_eq!(
-        resolve_style_id_for_key(&store.app_style_overrides, "email", "style-casual", ""),
+        resolve_style_id_for_key(&store.app_style_overrides, "mail", "style-casual", ""),
         "style-professional",
         "the per-app override must win over the global active style"
     );
@@ -1765,14 +1770,14 @@ fn journey_14c_a_style_override_for_one_app_does_not_leak() {
     );
     // Case must not matter, or a user typing "Mail" gets no override.
     assert_eq!(
-        resolve_style_id_for_key(&store.app_style_overrides, "EMAIL", "style-casual", ""),
+        resolve_style_id_for_key(&store.app_style_overrides, "MAIL", "style-casual", ""),
         "style-professional"
     );
     // An explicit per-dictation choice must beat both.
     assert_eq!(
         resolve_style_id_for_key(
             &store.app_style_overrides,
-            "email",
+            "mail",
             "style-casual",
             "style-concise"
         ),
@@ -2018,6 +2023,7 @@ fn perf_pipeline_non_llm_steps_scale_linearly() {
         auto_apply: false,
         restore_clipboard: true,
         remove_filler_words: true,
+        backtrack_enabled: true,
         filler_words: vec!["um".into(), "uh".into(), "like".into()],
         filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
         system_autotext: &[],
@@ -2156,6 +2162,7 @@ fn perf_concurrent_store_access_does_not_block_pipeline() {
         auto_apply: true,
         restore_clipboard: true,
         remove_filler_words: false,
+        backtrack_enabled: true,
         filler_words: vec![],
         filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
         system_autotext: &[],

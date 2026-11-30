@@ -1,0 +1,15 @@
+{"id": "g11-001", "input": "I actually enjoyed the movie", "expected": "I actually enjoyed the movie", "notes": "MUST: Flow documented emphasis example; unchanged"}
+{"id": "g11-002", "input": "The tests actually pass now", "expected": "The tests actually pass now", "notes": "actually as emphasis mid-sentence"}
+{"id": "g11-003", "input": "She actually lives in Denver", "expected": "She actually lives in Denver", "notes": "adverb before verb"}
+{"id": "g11-004", "input": "We actually met in 2019", "expected": "We actually met in 2019", "notes": "adverb before verb with a year"}
+{"id": "g11-005", "input": "Actually, I think we should wait", "expected": "Actually, I think we should wait", "notes": "sentence-initial actually is not a repair"}
+{"id": "g11-006", "input": "It was actually pretty good", "expected": "It was actually pretty good", "notes": "adverb before adjective"}
+{"id": "g11-007", "input": "Is that actually true?", "expected": "Is that actually true?", "notes": "question with actually"}
+{"id": "g11-008", "input": "He is actually 6 feet tall", "expected": "He is actually 6 feet tall", "notes": "adverb before a number, nothing earlier to retract"}
+{"id": "g11-009", "input": "I mean it, this is the best pizza in town", "expected": "I mean it, this is the best pizza in town", "notes": "I mean as emphasis"}
+{"id": "g11-010", "input": "I mean, the demo went really well", "expected": "I mean, the demo went really well", "notes": "I mean as an opener"}
+{"id": "g11-011", "input": "It was fun, I mean really fun", "expected": "It was fun, I mean really fun", "notes": "I mean as an intensifier"}
+{"id": "g11-012", "input": "He said \"scratch that\" and walked away", "expected": "He said \"scratch that\" and walked away", "notes": "quoted marker is not a command"}
+{"id": "g11-013", "input": "She wrote \"no wait, it's Friday\" in the chat", "expected": "She wrote \"no wait, it's Friday\" in the chat", "notes": "quoted marker is not a command"}
+{"id": "g11-014", "input": "We wait for the build to finish", "expected": "We wait for the build to finish", "notes": "the word wait inside a normal sentence"}
+{"id": "g11-015", "input": "Sorry for the delay on the report", "expected": "Sorry for the delay on the report", "notes": "apology is not a repair marker"}

@@ -1,0 +1,491 @@
+/* Polish shell (spec P2-1): header status line, tab bar, tab panels.
+   Tokens only; the tab bar is the DESIGN.md Segmented Control at screen scale. */
+
+.tt-polish-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.tt-polish-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tt-polish-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-polish-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+}
+.tt-polish-status[data-state="on"] .tt-polish-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent);
+}
+.tt-polish-status[data-state="shortcut"] .tt-polish-status-dot {
+  background: var(--accent);
+}
+
+.tt-polish-model-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  margin-left: -2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  transition: background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    text-decoration-color var(--dur-fast) var(--ease);
+}
+.tt-polish-model-link:hover {
+  background: var(--surface-2);
+  color: var(--accent-ink);
+  text-decoration-color: currentColor;
+}
+.tt-polish-model-link:active {
+  background: var(--accent-soft);
+}
+.tt-polish-model-link[data-missing="true"] {
+  color: var(--warning);
+}
+
+/* ---- Tab bar ---- */
+.tt-polish-tablist {
+  display: inline-flex;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-x: auto;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  scrollbar-width: none;
+}
+.tt-polish-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.tt-polish-tab {
+  flex: 0 0 auto;
+  padding: 6px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.tt-polish-tab:hover {
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: var(--text);
+}
+.tt-polish-tab:active {
+  transform: scale(0.98);
+}
+.tt-polish-tab[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  /* The hairline carries the lift in dark mode, where the shadow is suppressed. */
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--border);
+}
+.tt-polish-tab:focus-visible {
+  box-shadow: var(--ring);
+}
+.tt-polish-tab[aria-selected="true"]:focus-visible {
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--border), var(--ring);
+}
+
+/* ---- Panels ---- */
+.tt-polish-panel {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+.tt-polish-panel:focus-visible {
+  box-shadow: var(--ring);
+}
+.tt-polish-panel[data-entered="true"] {
+  animation: tt-polish-panel-in var(--dur) var(--ease);
+}
+@keyframes tt-polish-panel-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+
+.tt-polish-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  min-width: 0;
+}
+
+.tt-polish-tab-note {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-polish-notice {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-polish-advanced-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---- Learning tab (spec P2-4) ----
+   One switch card, the learned lists, then a link to the destructive reset,
+   which lives on Settings, Privacy (P3-3).
+   Motion collapses under the global reduced-motion rule in index.html. */
+
+.tt-learn-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.tt-learn-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 12px 16px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.tt-learn-switch-row + .tt-learn-switch-row,
+.tt-learn-row-error + .tt-learn-switch-row {
+  border-top: 1px solid var(--border-subtle);
+}
+.tt-learn-switch-row:hover {
+  background: var(--surface-hover);
+}
+.tt-learn-switch-row[data-disabled="true"] {
+  cursor: default;
+}
+.tt-learn-switch-row[data-disabled="true"]:hover {
+  background: transparent;
+}
+.tt-learn-switch-row[data-disabled="true"] .tt-learn-switch-label {
+  color: var(--text-secondary);
+}
+
+.tt-learn-switch-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tt-learn-switch-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text);
+}
+.tt-learn-switch-hint {
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-learn-row-error {
+  padding: 0 16px 12px;
+}
+
+/* ---- What Teletype learned ---- */
+.tt-learn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.tt-learn-section-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tt-learn-section-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.tt-learn-section-sub {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-learn-paused {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-xs);
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--warning) 30%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-learn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tt-learn-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.tt-learn-count {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+}
+.tt-learn-group-empty {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xs);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.tt-learn-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.tt-learn-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  transition: background var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+.tt-learn-item + .tt-learn-item {
+  border-top: 1px solid var(--border-subtle);
+}
+.tt-learn-item:hover {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
+}
+.tt-learn-item[data-busy="true"] {
+  opacity: 0.55;
+}
+.tt-learn-item-main {
+  flex: 1;
+  min-width: 0;
+}
+.tt-learn-item-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.tt-learn-item-title strong {
+  font-weight: 600;
+}
+.tt-learn-heard {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-tertiary) 70%, transparent);
+}
+.tt-learn-arrow {
+  color: var(--text-tertiary);
+}
+.tt-learn-item-note {
+  margin: 6px 0 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.tt-learn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.tt-learn-item-error {
+  flex-basis: 100%;
+}
+
+/* Forget: quiet until the row is hovered or the button is focused, then it
+   reads as the destructive action it is. Always visible, never hover-only. */
+.tt-learn-forget {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  transition: background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.tt-learn-item:hover .tt-learn-forget,
+.tt-learn-forget:focus-visible {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+.tt-learn-forget:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tt-learn-forget:active {
+  transform: scale(0.97);
+}
+
+/* ---- Empty state ---- */
+.tt-learn-empty {
+  padding: 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+.tt-learn-empty-title {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+.tt-learn-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.tt-learn-steps li::marker {
+  color: var(--accent);
+  font-weight: 600;
+}
+.tt-learn-empty-foot {
+  margin: 12px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+/* ---- Actions and notes ---- */
+.tt-learn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tt-learn-action {
+  padding: 6px 14px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.tt-learn-action:hover {
+  background: var(--surface-hover);
+}
+.tt-learn-action:active {
+  transform: scale(0.98);
+}
+.tt-learn-action[data-tone="danger"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tt-learn-action[data-tone="danger"]:hover {
+  background: var(--danger-soft);
+}
+
+.tt-learn-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.tt-learn-note[data-ok="false"] {
+  color: var(--danger);
+}
+.tt-learn-note-dismiss {
+  padding: 2px 10px;
+  font-size: var(--text-xs);
+  background: transparent;
+}
+
+.tt-learn-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

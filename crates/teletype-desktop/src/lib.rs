@@ -932,7 +932,10 @@ pub fn run() {
             }
 
             let styles_store = JsonStore::new(&config_dir, "styles.json");
-            let styles = styles_store.load(StyleProfileStore::with_built_ins());
+            let mut styles = styles_store.load(StyleProfileStore::with_built_ins());
+            // B2: a store saved by an older build lacks the Flow-style tone
+            // profiles; add them without touching the user's own.
+            styles.ensure_built_ins();
 
             let usage = Repo::new(JsonStore::new(&config_dir, "usage.json"), usage_val);
 
@@ -1396,6 +1399,21 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::update_settings_patch,
+            // Cleanup level (B1)
+            commands::get_cleanup_level,
+            commands::set_cleanup_level,
+            commands::get_cleanup_info,
+            // Hidden settings line and reset (B4)
+            commands::get_hidden_settings_diff,
+            commands::reset_hidden_settings,
+            // Style categories (B2)
+            commands::get_style_categories,
+            commands::set_category_style,
+            commands::set_category_flag,
+            commands::list_app_style_overrides,
+            commands::set_app_style,
+            commands::remove_app_style_override,
+            commands::get_app_style_resolution,
             commands::set_app_icon,
             commands::set_theme,
             commands::set_reduce_motion,
@@ -1529,7 +1547,6 @@ pub fn run() {
             commands::reset_style_profiles,
             commands::set_app_style_override,
             commands::get_app_style_overrides,
-            commands::style_resolution,
             commands::preview_style_profile,
             // Notetaker
             commands::list_notes,

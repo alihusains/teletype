@@ -121,6 +121,7 @@ fn dictate(
         auto_apply: true,
         restore_clipboard: true,
         remove_filler_words: false,
+        backtrack_enabled: true,
         filler_words: Vec::new(),
         filler_strength: teletype_core::fillers::tiers::FillerStrength::Fillers,
         restore_emoji: true,

@@ -336,12 +336,28 @@ fn run_text_pipeline(text: &str) -> Result<String, String> {
     let user_terms = teletype_core::userpacks::UserPackStore::default().terms_for();
     pack_terms.extend(user_terms);
 
+    // Same profile resolution as a live take (per-app rows, Cleanup
+    // ceiling), so the encoded contract matches production. There is no
+    // inference provider here, so no model runs whatever the profile is; the
+    // bandit is not consulted (a smoke test must not train it).
+    let take_profile = teletype_core::profile::resolve_take_profile(
+        &teletype_core::platform::Platform::active_application(&platform).unwrap_or_default(),
+        &settings.polish_app_profiles,
+        settings.polish_profile,
+        text.split_whitespace().count(),
+        false,
+        |p| p,
+    );
+    let polish_prompt_override = teletype_core::profile::encode_instruction(
+        take_profile,
+        settings.polish_prompt_override.as_deref(),
+    );
     let mut pipeline = teletype_core::pipeline::Pipeline {
         platform: &platform,
         autotext: &autotext,
         transforms: &transforms,
         profile: &profile,
-        polish_prompt_override: None,
+        polish_prompt_override,
         inference: None,
         decision: None,
         force_command: false,
@@ -352,6 +368,7 @@ fn run_text_pipeline(text: &str) -> Result<String, String> {
         auto_apply: settings.auto_apply_transform,
         restore_clipboard: settings.restore_clipboard,
         remove_filler_words: settings.remove_filler_words,
+        backtrack_enabled: crate::commands::cleanup::settings_backtrack_enabled(&settings),
         filler_words: settings.filler_words.clone(),
         filler_strength: settings.filler_strength.to_core(),
         restore_emoji: settings.restore_emoji,

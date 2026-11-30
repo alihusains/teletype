@@ -84,11 +84,15 @@ pub fn record_polish_feedback(
                     .unwrap_or_else(|| {
                         let settings = state.settings();
                         let app_ctx = state.platform.active_application().unwrap_or_default();
-                        teletype_core::profile::resolve_profile(
+                        // Attribute the outcome to the profile the take
+                        // could actually run under the Cleanup level (B1).
+                        teletype_core::profile::resolve_take_profile(
                             &app_ctx,
                             &settings.polish_app_profiles,
                             settings.polish_profile,
                             0,
+                            false,
+                            |p| p,
                         )
                     });
                 bandit.record_outcome(&app_id, profile, Some(outcome));

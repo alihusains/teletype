@@ -75,7 +75,10 @@ impl PolishProfile {
     pub fn budget_percent(self) -> u8 {
         match self {
             Self::Clean => 15,
-            Self::Natural => 30,
+            // B2: the Standard bar rewords for clarity (reordering is free
+            // in the change accounting), so Natural gets headroom above the
+            // old 30 while staying under Structured.
+            Self::Natural => 35,
             Self::Structured => 45,
             Self::Transform => 100,
             Self::Off => 0,
@@ -88,7 +91,7 @@ impl PolishProfile {
     pub fn instruction_line(self) -> Option<&'static str> {
         match self {
             Self::Clean => Some("[Profile: Clean] Fix only errors. Do not reword, reorder, or restructure. Keep every word that is not a filler, false start, or retracted phrase."),
-            Self::Natural => Some("[Profile: Natural] Keep the speaker's wording and tone. Prefer minimal edits. Do not add structure unless it clearly improves clarity."),
+            Self::Natural => Some("[Profile: Natural] Understand what the speaker means and write it the way they would have typed it: remove fillers, fix grammar and verb tense, reword unclear phrasing, reorder for readability, and add paragraphs or a list where the speech implies one. Keep the speaker's tone. Never invent facts, names or numbers."),
             Self::Structured => Some("[Profile: Structured] Produce a sendable message. Lead with the point; group related ideas; use short paragraphs; use bullets only if the speaker enumerates. Keep every fact. Do not add a greeting or sign-off unless dictated."),
             Self::Transform | Self::Off => None,
         }
@@ -299,16 +302,8 @@ pub const APP_PROFILE_TABLE: &[AppProfileRule] = &[
         rule: ProfileRule::Fixed(PolishProfile::Natural),
         note: "AI chat: clarity helps, facts and code must survive",
     },
-    AppProfileRule {
-        key: "cursor",
-        rule: ProfileRule::Fixed(PolishProfile::Natural),
-        note: "AI chat: clarity helps, facts and code must survive",
-    },
-    AppProfileRule {
-        key: "github.copilot",
-        rule: ProfileRule::Fixed(PolishProfile::Natural),
-        note: "AI chat: clarity helps, facts and code must survive",
-    },
+    // Cursor and Copilot-in-editor are code editors (finding F11): they
+    // classify as `AppType::Coding` and take the "coding" row above.
 ];
 
 fn table_profile(key: &str, word_count: usize) -> Option<PolishProfile> {
@@ -361,6 +356,100 @@ pub fn resolve_profile(
         }
     }
     default_profile
+}
+
+/// Order used by [`cap_profile`]: Off < Clean < Natural < Structured.
+/// Transform sits outside the order (it is never auto-selected).
+fn auto_rank(profile: PolishProfile) -> u8 {
+    match profile {
+        PolishProfile::Off => 0,
+        PolishProfile::Clean => 1,
+        PolishProfile::Natural => 2,
+        PolishProfile::Structured | PolishProfile::Transform => 3,
+    }
+}
+
+/// Clamps a resolved profile to `ceiling` (spec D2). Applied AFTER the
+/// per-app override, the category table and the learning bandit, so the
+/// Cleanup level is a real ceiling (finding F1).
+///
+/// - A ceiling of Off forces Off for every profile, Transform included: Off
+///   stops the model.
+/// - Otherwise Transform passes through unchanged: it only exists as an
+///   explicit per-app choice and is never learned or defaulted.
+/// - Otherwise the lower of `resolved` and `ceiling` in the order Off, Clean,
+///   Natural, Structured. A Transform ceiling does not cap.
+///
+/// Total: every pair maps to a profile.
+pub fn cap_profile(resolved: PolishProfile, ceiling: PolishProfile) -> PolishProfile {
+    if ceiling.is_off() {
+        return PolishProfile::Off;
+    }
+    if resolved.is_transform() || ceiling.is_transform() {
+        return resolved;
+    }
+    if auto_rank(resolved) <= auto_rank(ceiling) {
+        resolved
+    } else {
+        ceiling
+    }
+}
+
+/// True when the user set an explicit per-app profile for this app (by
+/// bundle id, display name or category key). Only then is the learning
+/// bandit skipped; the global default is not an explicit override.
+pub fn has_explicit_override(
+    app: &ApplicationContext,
+    app_overrides: &BTreeMap<String, PolishProfile>,
+) -> bool {
+    [
+        app.application_id.as_str(),
+        app.application_name.as_str(),
+        category_key(app.application_type),
+    ]
+    .iter()
+    .map(|k| normalize_key(k))
+    .any(|k| !k.is_empty() && app_overrides.contains_key(&k))
+}
+
+/// The single per-take resolution every desktop call site uses:
+///
+/// 1. [`resolve_profile`] (per-app override, table, global default);
+/// 2. when there is no explicit per-app override, `learned` may swap in a
+///    learned profile (the local bandit);
+/// 3. unless `explicit_request` is true, the result is capped at
+///    [`crate::cleanup::ceiling_for`] of the global profile.
+///
+/// `explicit_request` is true only when the user asked for a rewrite this
+/// take (a selection command or an explicit transform). Such a request is not
+/// automatic polish, so the Cleanup ceiling does not apply to it, and a global
+/// Off or Clean (which only express the level) resolves as Natural. Per-app
+/// rows, such as Off for coding and terminals, still apply.
+pub fn resolve_take_profile(
+    app: &ApplicationContext,
+    app_overrides: &BTreeMap<String, PolishProfile>,
+    global: PolishProfile,
+    word_count: usize,
+    explicit_request: bool,
+    learned: impl FnOnce(PolishProfile) -> PolishProfile,
+) -> PolishProfile {
+    let default_profile =
+        if explicit_request && matches!(global, PolishProfile::Off | PolishProfile::Clean) {
+            PolishProfile::Natural
+        } else {
+            global
+        };
+    let recommended = resolve_profile(app, app_overrides, default_profile, word_count);
+    let chosen = if has_explicit_override(app, app_overrides) {
+        recommended
+    } else {
+        learned(recommended)
+    };
+    if explicit_request {
+        chosen
+    } else {
+        cap_profile(chosen, crate::cleanup::ceiling_for(global))
+    }
 }
 
 /// The key that actually drove resolution, for the info payload and traces.
@@ -560,7 +649,7 @@ mod tests {
     #[test]
     fn budgets_match_the_contract_table() {
         assert_eq!(PolishProfile::Clean.budget_percent(), 15);
-        assert_eq!(PolishProfile::Natural.budget_percent(), 30);
+        assert_eq!(PolishProfile::Natural.budget_percent(), 35);
         assert_eq!(PolishProfile::Structured.budget_percent(), 45);
         assert_eq!(PolishProfile::Transform.budget_percent(), 100);
         assert_eq!(PolishProfile::Off.budget_percent(), 0);
@@ -663,6 +752,24 @@ mod tests {
             ),
             PolishProfile::Natural
         );
+    }
+
+    /// F11: Cursor and Copilot-in-editor resolve like any code editor (Off).
+    #[test]
+    fn cursor_and_copilot_resolve_as_code_editors() {
+        let empty = BTreeMap::new();
+        for (id, name) in [
+            ("com.todesktop.230313mzl4w4u92", "Cursor"),
+            ("", "Cursor"),
+            ("github.copilot", ""),
+        ] {
+            let ctx = crate::context::normalize(id, name);
+            assert_eq!(
+                resolve_profile(&ctx, &empty, PolishProfile::Natural, 10),
+                PolishProfile::Off,
+                "{id} {name}"
+            );
+        }
     }
 
     #[test]
@@ -777,7 +884,7 @@ mod tests {
 
     #[test]
     fn custom_limit_only_wins_when_stricter_than_the_profile() {
-        assert_eq!(effective_max_change_percent(PolishProfile::Natural, 40), 30);
+        assert_eq!(effective_max_change_percent(PolishProfile::Natural, 40), 35);
         assert_eq!(effective_max_change_percent(PolishProfile::Natural, 10), 10);
         assert_eq!(
             effective_max_change_percent(PolishProfile::Structured, 40),
@@ -813,6 +920,174 @@ mod tests {
         assert_eq!(none, None);
         assert_eq!(raw, Some("Just an override"));
         assert_eq!(profile_from_instruction(None), PolishProfile::Natural);
+    }
+
+    const ALL_PROFILES: [PolishProfile; 5] = [
+        PolishProfile::Clean,
+        PolishProfile::Natural,
+        PolishProfile::Structured,
+        PolishProfile::Transform,
+        PolishProfile::Off,
+    ];
+
+    #[test]
+    fn cap_off_forces_off_for_every_profile() {
+        for p in ALL_PROFILES {
+            assert_eq!(
+                cap_profile(p, PolishProfile::Off),
+                PolishProfile::Off,
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cap_clean_lowers_natural_and_structured_and_keeps_off_and_transform() {
+        use PolishProfile::*;
+        assert_eq!(cap_profile(Clean, Clean), Clean);
+        assert_eq!(cap_profile(Natural, Clean), Clean);
+        assert_eq!(cap_profile(Structured, Clean), Clean);
+        assert_eq!(cap_profile(Off, Clean), Off);
+        assert_eq!(cap_profile(Transform, Clean), Transform);
+    }
+
+    #[test]
+    fn cap_structured_never_raises_and_never_lowers() {
+        for p in ALL_PROFILES {
+            assert_eq!(cap_profile(p, PolishProfile::Structured), p, "{p:?}");
+            assert_eq!(cap_profile(p, PolishProfile::Transform), p, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn cap_is_total_and_never_exceeds_the_ceiling() {
+        for resolved in ALL_PROFILES {
+            for ceiling in ALL_PROFILES {
+                let out = cap_profile(resolved, ceiling);
+                if ceiling == PolishProfile::Off {
+                    assert_eq!(out, PolishProfile::Off);
+                }
+                if resolved != PolishProfile::Transform && ceiling != PolishProfile::Transform {
+                    assert!(
+                        auto_rank(out) <= auto_rank(ceiling),
+                        "{resolved:?}/{ceiling:?}"
+                    );
+                    assert!(
+                        auto_rank(out) <= auto_rank(resolved),
+                        "{resolved:?}/{ceiling:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// F1 regression: a global Off used to lose to the email category row
+    /// (Structured) and to a learned profile. With the ceiling it cannot.
+    #[test]
+    fn global_off_beats_the_category_table_and_the_bandit() {
+        let empty = BTreeMap::new();
+        let mail = app(AppType::Email, "com.apple.mail", "Mail");
+        let take = resolve_take_profile(&mail, &empty, PolishProfile::Off, 10, false, |_| {
+            PolishProfile::Structured
+        });
+        assert_eq!(take, PolishProfile::Off);
+        // An explicit per-app row is also capped by Off.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("com.apple.mail".to_string(), PolishProfile::Structured);
+        let take = resolve_take_profile(&mail, &overrides, PolishProfile::Off, 10, false, |p| p);
+        assert_eq!(take, PolishProfile::Off);
+    }
+
+    #[test]
+    fn global_clean_caps_email_and_learned_profiles_at_clean() {
+        let empty = BTreeMap::new();
+        let mail = app(AppType::Email, "com.apple.mail", "Mail");
+        assert_eq!(
+            resolve_take_profile(&mail, &empty, PolishProfile::Clean, 10, false, |p| p),
+            PolishProfile::Clean
+        );
+        let unknown = app(AppType::Unknown, "", "Mystery");
+        assert_eq!(
+            resolve_take_profile(&unknown, &empty, PolishProfile::Clean, 10, false, |_| {
+                PolishProfile::Natural
+            }),
+            PolishProfile::Clean
+        );
+        // Coding stays Off under every level.
+        let code = app(AppType::Coding, "com.microsoft.VSCode", "Code");
+        assert_eq!(
+            resolve_take_profile(&code, &empty, PolishProfile::Clean, 10, false, |p| p),
+            PolishProfile::Off
+        );
+    }
+
+    #[test]
+    fn global_natural_keeps_todays_behaviour() {
+        let empty = BTreeMap::new();
+        let mail = app(AppType::Email, "com.apple.mail", "Mail");
+        assert_eq!(
+            resolve_take_profile(&mail, &empty, PolishProfile::Natural, 10, false, |p| p),
+            PolishProfile::Structured
+        );
+        let word = app(AppType::Document, "com.microsoft.Word", "Word");
+        assert_eq!(
+            resolve_take_profile(
+                &word,
+                &empty,
+                PolishProfile::Natural,
+                LONG_TAKE_WORDS,
+                false,
+                |p| p
+            ),
+            PolishProfile::Structured
+        );
+    }
+
+    #[test]
+    fn bandit_is_consulted_only_without_an_explicit_override() {
+        let mail = app(AppType::Email, "com.apple.mail", "Mail");
+        let mut overrides = BTreeMap::new();
+        overrides.insert("email".to_string(), PolishProfile::Natural);
+        assert!(has_explicit_override(&mail, &overrides));
+        let take =
+            resolve_take_profile(&mail, &overrides, PolishProfile::Natural, 10, false, |_| {
+                panic!("the bandit must not run under an explicit override")
+            });
+        assert_eq!(take, PolishProfile::Natural);
+
+        let empty = BTreeMap::new();
+        assert!(!has_explicit_override(&mail, &empty));
+        let take = resolve_take_profile(&mail, &empty, PolishProfile::Natural, 10, false, |_| {
+            PolishProfile::Natural
+        });
+        assert_eq!(take, PolishProfile::Natural);
+    }
+
+    #[test]
+    fn an_explicit_request_is_not_capped() {
+        let empty = BTreeMap::new();
+        let notes = app(AppType::Unknown, "", "Mystery");
+        // The level's global Off or Clean is a ceiling on automatic polish,
+        // not on a rewrite the user asked for: it falls back to Natural.
+        assert_eq!(
+            resolve_take_profile(&notes, &empty, PolishProfile::Off, 10, true, |p| p),
+            PolishProfile::Natural
+        );
+        assert_eq!(
+            resolve_take_profile(&notes, &empty, PolishProfile::Clean, 10, true, |p| p),
+            PolishProfile::Natural
+        );
+        // A per-app Off row (coding, terminal) still holds for explicit requests.
+        let code = app(AppType::Coding, "com.microsoft.VSCode", "Code");
+        assert_eq!(
+            resolve_take_profile(&code, &empty, PolishProfile::Off, 10, true, |p| p),
+            PolishProfile::Off
+        );
+        let mail = app(AppType::Email, "com.apple.mail", "Mail");
+        assert_eq!(
+            resolve_take_profile(&mail, &empty, PolishProfile::Off, 10, true, |p| p),
+            PolishProfile::Structured
+        );
     }
 
     #[test]

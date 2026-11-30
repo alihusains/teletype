@@ -538,43 +538,33 @@ impl Session {
                             // explicit per-app override always wins; only when
                             // there is none may the local bandit choose a
                             // learned profile. The global default is NOT an
-                            // explicit override.
+                            // explicit override. The Cleanup level then caps
+                            // the result (B1, finding F1); a selection command
+                            // is an explicit request and is not capped.
                             let raw_word_count = input.text.split_whitespace().count();
-                            let recommended_profile = teletype_core::profile::resolve_profile(
-                                &app_ctx,
-                                &settings.polish_app_profiles,
-                                settings.polish_profile,
-                                raw_word_count,
-                            );
                             let app_key = if app_ctx.application_id.is_empty() {
                                 app_ctx.application_name.clone()
                             } else {
                                 app_ctx.application_id.clone()
                             };
-                            let has_explicit_override = [
-                                app_ctx.application_id.as_str(),
-                                app_ctx.application_name.as_str(),
-                                teletype_core::profile::category_key(app_ctx.application_type),
-                            ]
-                            .iter()
-                            .any(|k| {
-                                settings
-                                    .polish_app_profiles
-                                    .contains_key(&teletype_core::profile::normalize_key(k))
-                            });
-                            let take_profile = if has_explicit_override {
-                                recommended_profile
-                            } else {
-                                state
-                                    .bandit
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .choose(
-                                        &app_key,
-                                        recommended_profile,
-                                        teletype_core::storage::now_ms(),
-                                    )
-                            };
+                            let take_profile = teletype_core::profile::resolve_take_profile(
+                                &app_ctx,
+                                &settings.polish_app_profiles,
+                                settings.polish_profile,
+                                raw_word_count,
+                                selection_transform.is_some(),
+                                |recommended| {
+                                    state
+                                        .bandit
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .choose(
+                                            &app_key,
+                                            recommended,
+                                            teletype_core::storage::now_ms(),
+                                        )
+                                },
+                            );
                             let polish_prompt_override =
                                 teletype_core::profile::encode_instruction(
                                     take_profile,
@@ -596,6 +586,7 @@ impl Session {
                                 auto_apply: settings.auto_apply_transform,
                                 restore_clipboard: settings.restore_clipboard,
                                 remove_filler_words: settings.remove_filler_words,
+                                backtrack_enabled: crate::commands::cleanup::settings_backtrack_enabled(&settings),
                                 filler_words: settings.filler_words.clone(),
                                 filler_strength: settings.filler_strength.to_core(),
                                 restore_emoji: settings.restore_emoji,

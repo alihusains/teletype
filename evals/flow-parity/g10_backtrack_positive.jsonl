@@ -1,0 +1,24 @@
+{"id": "g10-001", "input": "Let's do coffee at 2 actually 3", "expected": "Let's do coffee at 3", "notes": "Flow documented example; no comma"}
+{"id": "g10-002", "input": "Let's meet at five, no wait, six", "expected": "Let's meet at six", "notes": "no wait with commas, spelled number"}
+{"id": "g10-003", "input": "The call is at 4pm, actually 5pm", "expected": "The call is at 5pm", "notes": "actually with comma, pm times"}
+{"id": "g10-004", "input": "Book a table for four, sorry, six", "expected": "Book a table for six", "notes": "sorry as repair marker"}
+{"id": "g10-005", "input": "Send it to Mark, I mean Sarah", "expected": "Send it to Sarah", "notes": "I mean repair on a name"}
+{"id": "g10-006", "input": "The deadline is Friday, no wait, Thursday", "expected": "The deadline is Thursday", "notes": "day name repair"}
+{"id": "g10-007", "input": "We need 20 chairs, actually 25 chairs", "expected": "We need 25 chairs", "notes": "repeated counted noun"}
+{"id": "g10-008", "input": "My flight lands at 9:30, no wait, 10:15", "expected": "My flight lands at 10:15", "notes": "clock time repair"}
+{"id": "g10-009", "input": "Invite Priya, scratch that, Omar to the demo", "expected": "Invite Omar to the demo", "notes": "mid-sentence name repair"}
+{"id": "g10-010", "input": "Call me tomorrow, I mean Monday", "expected": "Call me Monday", "notes": "relative day to day name"}
+{"id": "g10-011", "input": "The meeting is in room 4, actually room 6", "expected": "The meeting is in room 6", "notes": "repeated noun phrase"}
+{"id": "g10-012", "input": "Order three pizzas, no wait, four pizzas", "expected": "Order four pizzas", "notes": "counted noun repair"}
+{"id": "g10-013", "input": "Tell Jenny, sorry, Jessica that the build passed", "expected": "Tell Jessica that the build passed", "notes": "clause continues after the repair"}
+{"id": "g10-014", "input": "The total came to 48 dollars, correction, 84 dollars", "expected": "The total came to 84 dollars", "notes": "correction marker with currency"}
+{"id": "g10-015", "input": "Pick me up at noon, actually midnight", "expected": "Pick me up at midnight", "notes": "word times"}
+{"id": "g10-016", "input": "Ship it on Tuesday, no wait, Wednesday, and tell the team", "expected": "Ship it on Wednesday, and tell the team", "notes": "trailing clause kept"}
+{"id": "g10-017", "input": "Lunch on Tuesday actually Wednesday works", "expected": "Lunch on Wednesday works", "notes": "no comma, day name"}
+{"id": "g10-018", "input": "Dinner for 2 no wait 3 people", "expected": "Dinner for 3 people", "notes": "no commas, digits"}
+{"id": "g10-019", "input": "Email Kevin sorry Kayla about the contract", "expected": "Email Kayla about the contract", "notes": "no commas, name repair"}
+{"id": "g10-020", "input": "It starts at 8, wait no, 9", "expected": "It starts at 9", "notes": "wait no marker"}
+{"id": "g10-021", "input": "The password hint is blue, scratch that, green", "expected": "The password hint is green", "notes": "plain word repair"}
+{"id": "g10-022", "input": "We raised 2 million, actually 3 million", "expected": "We raised 3 million", "notes": "unit repeated"}
+{"id": "g10-023", "input": "Schedule it for March 3, no wait, March 4", "expected": "Schedule it for March 4", "notes": "date with repeated month"}
+{"id": "g10-024", "input": "The client is Northwind, sorry, Contoso", "expected": "The client is Contoso", "notes": "company name repair"}

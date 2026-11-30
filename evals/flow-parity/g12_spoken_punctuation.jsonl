@@ -1,0 +1,18 @@
+{"id": "g12-001", "input": "send the file today period", "expected": "Send the file today.", "command": "period", "notes": "period at end of sentence"}
+{"id": "g12-002", "input": "we are done period thanks for your help", "expected": "We are done. Thanks for your help.", "command": "period", "notes": "period between two sentences"}
+{"id": "g12-003", "input": "the build is green full stop", "expected": "The build is green.", "command": "full stop", "notes": "full stop at end of sentence"}
+{"id": "g12-004", "input": "call me later full stop i am driving", "expected": "Call me later. I am driving.", "command": "full stop", "notes": "full stop between two sentences"}
+{"id": "g12-005", "input": "hi sam comma thanks for the update", "expected": "Hi Sam, thanks for the update", "command": "comma", "notes": "comma after greeting"}
+{"id": "g12-006", "input": "we need milk comma eggs comma and bread", "expected": "We need milk, eggs, and bread", "command": "comma", "notes": "comma in a list"}
+{"id": "g12-007", "input": "are you free tomorrow question mark", "expected": "Are you free tomorrow?", "command": "question mark", "notes": "question mark at end"}
+{"id": "g12-008", "input": "what time is the meeting question mark", "expected": "What time is the meeting?", "command": "question mark", "notes": "question mark at end"}
+{"id": "g12-009", "input": "we shipped it exclamation point", "expected": "We shipped it!", "command": "exclamation point", "notes": "exclamation point at end"}
+{"id": "g12-010", "input": "great work team exclamation point", "expected": "Great work team!", "command": "exclamation point", "notes": "exclamation point at end"}
+{"id": "g12-011", "input": "note colon the office is closed monday", "expected": "Note: the office is closed Monday", "command": "colon", "notes": "colon after a label"}
+{"id": "g12-012", "input": "agenda colon budget and hiring", "expected": "Agenda: budget and hiring", "command": "colon", "notes": "colon before a short list"}
+{"id": "g12-013", "input": "the build passed semicolon the tests are still running", "expected": "The build passed; the tests are still running", "command": "semicolon", "notes": "semicolon between clauses"}
+{"id": "g12-014", "input": "i like the plan semicolon the timeline worries me", "expected": "I like the plan; the timeline worries me", "command": "semicolon", "notes": "semicolon between clauses"}
+{"id": "g12-015", "input": "hi team new line the demo is ready", "expected": "Hi team\nThe demo is ready", "command": "new line", "notes": "single line break"}
+{"id": "g12-016", "input": "thanks new line sam", "expected": "Thanks\nSam", "command": "new line", "notes": "single line break before a sign-off"}
+{"id": "g12-017", "input": "here is the summary new paragraph the next step is review", "expected": "Here is the summary\n\nThe next step is review", "command": "new paragraph", "notes": "blank line between paragraphs"}
+{"id": "g12-018", "input": "thank you new paragraph best regards", "expected": "Thank you\n\nBest regards", "command": "new paragraph", "notes": "blank line before a sign-off"}

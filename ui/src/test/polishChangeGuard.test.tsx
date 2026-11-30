@@ -1,173 +1,115 @@
 // claim: ui-behavior
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+/**
+ * The Polish change ceiling (spec row 37, "How much Polish may change"). It
+ * lives in Polish > Advanced since P2-6 and nowhere else (spec F6: one home).
+ * Ported from the Settings screen version of this test.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import TransformsScreen from "../screens/TransformsScreen";
 import SettingsScreen from "../screens/SettingsScreen";
-import {
-  invokeCalls,
-  mockInvokeResponses,
-  mockListenCapture,
-  resetTauriMocks,
-} from "./tauriMock";
+import { openAdvanced } from "./settingsTabsHarness";
+import { invokeCalls, mockInvokeResponses, mockListenCapture, resetTauriMocks } from "./tauriMock";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("../pill", async () => {
-  const noop = () => null;
-  return {
-    default: noop,
-    RainbowLips: noop,
-    RainbowMeter: noop,
-    rainbowColor: (t: number) => `hsl(${Math.round(t * 360)}, 80%, 50%)`,
-  };
-});
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(), emit: vi.fn(() => Promise.resolve()) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(), open: vi.fn(), save: vi.fn(), message: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
     onFocusChanged: () => Promise.resolve(() => {}),
+    onDragDropEvent: () => Promise.resolve(() => {}),
   }),
 }));
 
 const SETTINGS = {
   hotkey: "Cmd+Shift+Space",
-  recordingMode: "auto",
-  selectedSpeechModel: "test-model",
-  language: "en-US",
-  inputDevice: "default",
-  restoreClipboard: true,
-  keepTextOnClipboard: false,
-  autoApplyTransform: false,
-  showTrayIcon: true,
-  hasCompletedOnboarding: true,
-  selectedLlmModel: "other-model",
-  typingAutotextEnabled: false,
-  autotextTiming: "immediate",
-  removeFillerWords: true,
-  fillerWords: [],
-  pillPosition: "topRight",
-  alwaysShowPill: false,
-  livePreviewEnabled: false,
-  cancelHotkey: "Escape",
-  smartInsertion: true,
-  playRecordingSounds: false,
-  recordingSound: "ding",
-  warmEnginePolicy: "keep",
-  matchStrictness: "standard",
-  dictionaryEnabled: true,
-  pillStyle: "default",
-  appIcon: "white",
-  transcriptsDir: "",
-  saveRecordings: true,
-  vadAutoStop: true,
-  vadSilenceMs: 700,
-  noiseReductionEnabled: false,
-  enableDeveloperTab: false,
-      sendCrashReports: true,
-  polishGateEnabled: false,
-  polishGateThresholdWords: 10,
+  autoApplyTransform: true,
   polishMaxChangePercent: 40,
-  restoreEmoji: false,
-  spokenEmoji: false,
-  spokenPunctuation: false,
-  activeStyleProfile: "default",
-  appLanguageOverrides: {},
-  enabledPacks: [],
-  selectedLlmProvider: "builtin",
-  theme: "system",
-  reduceMotion: false,
   polishRules: {},
   listStyle: "bullets",
-  quickAddHotkey: "Cmd+Shift+K",
-  commandHotkey: "Cmd+Shift+.",
-  commandWakePhrase: false,
-  pendingNotice: null,
-  polishWholeTextAtEnd: false,
-  polishSkipWhenClean: false,
-  instantStart: "always",
-  preferBuiltinMicWithBt: false,
-  audioConditioning: false,
+  polishCustomInstructions: [],
+  fillerWords: [],
+  removeFillerWords: true,
+  fillerStrength: "standard",
   learnFromEdits: true,
-  learnNamesFromScreen: true,
-  keepAudioForSelfTests: false,
 };
 
-function seed(overrides: Record<string, unknown> = {}) {
-  const settings = { ...SETTINGS, ...overrides };
+function seed() {
+  mockListenCapture();
   mockInvokeResponses({
-    get_settings: settings,
-    save_settings: settings,
+    get_settings: SETTINGS,
+    update_settings_patch: null,
+    list_transforms: [],
+    get_hidden_settings_diff: [],
+    get_polish_prompt_info: { modelId: "lfm", editable: true, defaultPrompt: "p", note: "" },
+    get_runtime_status: {
+      speech: { state: "ready", label: "Speech", modelId: "s", detail: "", blocking: false },
+      llm: { state: "loaded", label: "LFM3 Omni", modelId: "lfm3-omni", detail: "", blocking: false },
+    },
     list_input_devices: [],
     list_style_profiles: [],
     get_app_language_overrides: {},
     get_app_style_overrides: {},
     get_transcripts_dir: "",
-    get_runtime_status: {
-      speech: { state: "ready", label: "Speech", modelId: "test", detail: "ready", blocking: false },
-      llm: { state: "none", label: "LLM", modelId: "test", detail: "not loaded", blocking: false },
-    },
+    get_profile: { learnFromEdits: true },
   });
 }
 
-async function renderSettings() {
-  mockListenCapture();
-  render(<SettingsScreen active={false} />);
-  await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+async function renderAdvanced() {
+  seed();
+  render(<TransformsScreen defaultTab="advanced" />);
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Advanced settings" }));
+  await waitFor(() => expect(invokeCalls().some((c) => c.cmd === "get_settings")).toBe(true));
 }
+
+const row = () => screen.getByLabelText("Polish change limit").closest("[data-setting]");
+
+afterEach(() => {
+  cleanup();
+  resetTauriMocks();
+});
 
 describe("Polish change ceiling", () => {
-  beforeEach(() => {
-    resetTauriMocks();
-    seed();
-  });
-
   it("defaults to 40% and names the setting in plain language", async () => {
-    await renderSettings();
+    await renderAdvanced();
     const slider = screen.getByLabelText("Polish change limit") as HTMLInputElement;
     expect(slider.value).toBe("40");
-    const row = slider.closest("[data-settings-label]");
-    expect(row?.textContent).toContain(
-      "Let Polish change up to 40% of the words",
-    );
+    expect(row()?.getAttribute("data-setting")).toBe("polishMaxChangePercent");
+    expect(row()?.textContent).toContain("How much Polish may change");
+    expect(row()?.textContent).toContain("Up to 40% of your words");
   });
 
-  it("saves a raised ceiling", async () => {
-    await renderSettings();
-
-    fireEvent.change(screen.getByLabelText("Polish change limit"), {
-      target: { value: "70" },
-    });
-
+  it("saves a raised ceiling through the patch, with only that key", async () => {
+    await renderAdvanced();
+    fireEvent.change(screen.getByLabelText("Polish change limit"), { target: { value: "70" } });
     await waitFor(() => {
-      const saved = invokeCalls().find((c) => c.cmd === "save_settings");
-      expect(saved).toBeTruthy();
-      const payload = saved?.args as {
-        settings: { polishMaxChangePercent: number };
-      };
-      expect(payload.settings.polishMaxChangePercent).toBe(70);
+      const saved = invokeCalls().find((c) => c.cmd === "update_settings_patch");
+      expect(saved?.args).toEqual({ patch: { polishMaxChangePercent: 70 } });
     });
-    const slider = screen.getByLabelText("Polish change limit") as HTMLInputElement;
-    expect(slider.value).toBe("70");
-    expect(slider.closest("[data-settings-label]")?.textContent).toContain(
-      "Let Polish change up to 70% of the words",
-    );
+    expect((screen.getByLabelText("Polish change limit") as HTMLInputElement).value).toBe("70");
+    expect(row()?.textContent).toContain("Up to 70% of your words");
+    expect(invokeCalls().some((c) => c.cmd === "save_settings")).toBe(false);
   });
 
   it("turns the ceiling off at 100%", async () => {
-    await renderSettings();
-
-    fireEvent.change(screen.getByLabelText("Polish change limit"), {
-      target: { value: "100" },
-    });
-
-    const row = screen
-      .getByLabelText("Polish change limit")
-      .closest("[data-settings-label]");
-    expect(row?.textContent).toContain("Let Polish rewrite freely");
-    expect(row?.textContent).toContain("Off");
+    await renderAdvanced();
+    fireEvent.change(screen.getByLabelText("Polish change limit"), { target: { value: "100" } });
+    expect(row()?.textContent).toContain("No limit");
     await waitFor(() => {
-      const saved = invokeCalls().find((c) => c.cmd === "save_settings");
-      const payload = saved?.args as {
-        settings: { polishMaxChangePercent: number };
-      };
-      expect(payload.settings.polishMaxChangePercent).toBe(100);
+      const saved = invokeCalls().find((c) => c.cmd === "update_settings_patch");
+      expect(saved?.args).toEqual({ patch: { polishMaxChangePercent: 100 } });
     });
+  });
+
+  it("is no longer a second control in Settings (spec F6)", async () => {
+    seed();
+    render(<SettingsScreen active={false} />);
+    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    openAdvanced();
+    expect(screen.queryByLabelText("Polish change limit")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Polish every dictation automatically" })).toBeNull();
   });
 });

@@ -1,0 +1,325 @@
+/* Settings screen: tab rail, panels, Advanced disclosures and search.
+   Every value comes from the tokens in ui/index.html; nothing here defines a
+   new colour. Motion is transform and opacity only, and the global
+   reduced-motion rule in index.html collapses every duration below. */
+
+.tt-settings-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+/* ---- Tab rail ---- */
+
+.tt-settings-tablist {
+  display: flex;
+  gap: 4px;
+  padding: 0 0 0 0;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tt-settings-tablist::-webkit-scrollbar { display: none; }
+
+.tt-settings-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 128px;
+  padding: 9px 14px 12px;
+  margin-bottom: -1px;
+  border: none;
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+.tt-settings-tab::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform var(--dur) var(--ease);
+}
+.tt-settings-tab:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.tt-settings-tab:active { background: var(--surface-2); }
+.tt-settings-tab:focus-visible { box-shadow: var(--ring); }
+.tt-settings-tab[aria-selected="true"] { color: var(--text); }
+.tt-settings-tab[aria-selected="true"]::after { transform: scaleX(1); }
+
+.tt-settings-tab-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: var(--tracking-tight);
+}
+.tt-settings-tab-caption {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.tt-settings-tab[aria-selected="true"] .tt-settings-tab-caption { color: var(--accent-ink); }
+
+/* ---- Panels ---- */
+
+.tt-settings-panel:focus-visible {
+  border-radius: var(--radius-xs);
+  box-shadow: var(--ring);
+}
+.tt-settings-panel-inner { animation: tt-settings-in var(--dur) var(--ease) both; }
+.tt-settings-lead {
+  max-width: 62ch;
+  margin-bottom: 20px;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+@keyframes tt-settings-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* An action row inside a Section card: a label block and one button. */
+.tt-settings-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.tt-settings-action:first-child { border-top: none; }
+.tt-settings-action-text { flex: 1; min-width: 0; }
+.tt-settings-action-title { font-size: var(--text-sm); color: var(--text); }
+.tt-settings-action-hint {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.tt-settings-value {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Advanced disclosure ---- */
+
+.tt-settings-disclosure { margin: 8px 0 28px; }
+
+.tt-settings-disclosure-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.tt-settings-disclosure-toggle:hover {
+  background: var(--surface);
+  border-style: solid;
+  box-shadow: var(--shadow-1);
+}
+.tt-settings-disclosure-toggle:active { background: var(--surface-2); }
+.tt-settings-disclosure-toggle:focus-visible { box-shadow: var(--ring); }
+.tt-settings-disclosure-toggle[aria-expanded="true"] {
+  border-style: solid;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  background: var(--surface);
+}
+
+.tt-settings-disclosure-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.tt-settings-disclosure-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+.tt-settings-chevron {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  transition: transform var(--dur) var(--ease);
+}
+.tt-settings-disclosure-toggle[aria-expanded="true"] .tt-settings-chevron { transform: rotate(90deg); }
+
+.tt-settings-disclosure-body {
+  padding: 18px 16px 0;
+  border: 1px solid var(--border-strong);
+  border-top: none;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: var(--surface-2);
+  animation: tt-settings-in var(--dur) var(--ease) both;
+}
+.tt-settings-disclosure-note {
+  margin: 0 0 16px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+/* ---- Search ---- */
+
+.tt-settings-search {
+  position: relative;
+  flex: 0 1 320px;
+  min-width: 220px;
+}
+.tt-settings-search input {
+  width: 100%;
+  height: 34px;
+  padding: 0 12px;
+  font-size: var(--text-sm);
+}
+.tt-settings-search-count {
+  position: absolute;
+  right: 10px;
+  top: 9px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+.tt-settings-results {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+.tt-settings-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-sm);
+  color: var(--text);
+  cursor: pointer;
+}
+.tt-settings-result:hover,
+.tt-settings-result[aria-selected="true"] { background: var(--surface-hover); }
+.tt-settings-result-where {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.tt-settings-result-empty {
+  padding: 8px 10px;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+/* The row a search result landed on. */
+.tt-settings-hit {
+  border-radius: var(--radius-xs);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  animation: tt-settings-hit 1.8s var(--ease) both;
+}
+@keyframes tt-settings-hit {
+  0%, 60% { box-shadow: inset 0 0 0 2px var(--accent); }
+  100% { box-shadow: inset 0 0 0 2px transparent; }
+}
+
+/* ---- Pill style picker ---- */
+
+.tt-pill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  padding: 4px 14px 14px;
+}
+.tt-pill-option {
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.tt-pill-option:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-1);
+  transform: translateY(-1px);
+}
+.tt-pill-option:active { transform: none; }
+.tt-pill-option:focus-visible { box-shadow: var(--ring); }
+.tt-pill-option[aria-checked="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.tt-pill-option-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+.tt-pill-option[aria-checked="true"] .tt-pill-option-name { color: var(--accent-ink); }
+.tt-pill-option-hint {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+/* ---- App icon choice ---- */
+
+.tt-icon-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  font-size: var(--text-xs);
+}
+.tt-icon-choice img { border-radius: 7px; }
+.tt-icon-choice[aria-checked="true"] {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+@media (max-width: 720px) {
+  .tt-settings-tab { min-width: 0; }
+  .tt-settings-tab-caption { display: none; }
+}

@@ -13,6 +13,10 @@
 //! - `settings-v0.2.0.json`  <- `git show v0.2.0:crates/teletype-desktop/src/commands.rs`
 //!   (adds `keepTextOnClipboard`, `spokenEmoji`, `spokenPunctuation`,
 //!   `modelUnloadDelaySecs`, `livePreviewEnabled`)
+//! - `settings-v0.3.0-all-keys.json` <- `pub struct Settings` at v0.3.0 (79 keys),
+//!   every key present with a non-default value where the type allows; written
+//!   for P3-5 so the Polish and Settings consolidation is proven not to change
+//!   the file format
 //! - `settings-v0.2.6.json`  <- `git show v0.2.6:crates/teletype-desktop/src/commands.rs`
 //!   (adds `autotextTiming`, `playRecordingSounds`, `recordingSound`,
 //!   `cancelHotkey`, `smartInsertion`, `warmEnginePolicy`, `matchStrictness`,
@@ -254,6 +258,187 @@ fn settings_round_trip_v0_2_6() {
     // The bogus removed field is gone after the re-save.
     let raw = std::fs::read_to_string(dir.join("settings.json")).expect("read re-saved settings");
     assert!(!raw.contains("commandModeActive"));
+}
+
+// ---------------------------------------------------------------------------
+// P3-5: the Polish and Settings consolidation hides fields; it must not change
+// the file format. `settings-v0.3.0-all-keys.json` carries every one of the 79
+// keys `Settings` writes today (the historical key set at v0.3.0), each set to
+// a non-default value where the type allows it, including the keys the new UI
+// no longer shows as their own control: polishProfile, removeFillerWords,
+// fillerStrength, autoApplyTransform, activeStyleProfile, learnFromEdits.
+// ---------------------------------------------------------------------------
+
+const ALL_KEYS_FIXTURE: &str = "settings-v0.3.0-all-keys.json";
+
+fn fixture_json(name: &str) -> serde_json::Map<String, serde_json::Value> {
+    let raw = std::fs::read_to_string(Path::new(FIXTURES).join(name)).expect("read fixture");
+    match serde_json::from_str::<serde_json::Value>(&raw).expect("fixture is JSON") {
+        serde_json::Value::Object(map) => map,
+        other => panic!("fixture is not an object: {other}"),
+    }
+}
+
+/// Loads an inline settings document through the real `JsonStore` loader.
+fn load_settings_json(
+    doc: &serde_json::Map<String, serde_json::Value>,
+) -> (tempfile::TempDir, teletype_desktop_lib::Settings) {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        tmp.path().join("settings.json"),
+        serde_json::to_string_pretty(doc).expect("serialize fixture"),
+    )
+    .expect("write settings.json");
+    let store: JsonStore<teletype_desktop_lib::Settings> =
+        JsonStore::new(tmp.path(), "settings.json");
+    let s = store.load(Default::default());
+    (tmp, s)
+}
+
+/// The Cleanup level the Rust cleanup logic reads back from loaded settings.
+/// Mirrors `commands::cleanup::cleanup_fields` (crate-private), which maps the
+/// same three fields the same way.
+fn cleanup_state(s: &teletype_desktop_lib::Settings) -> teletype_core::cleanup::CleanupLevelState {
+    teletype_core::cleanup::CleanupLevelState::from_fields(teletype_core::cleanup::CleanupFields {
+        remove_filler_words: s.remove_filler_words,
+        filler_strength: s.filler_strength.to_core(),
+        polish_profile: s.polish_profile,
+    })
+}
+
+#[test]
+fn settings_all_keys_fixture_names_every_key_settings_writes() {
+    // Guard the fixture itself: if a field is added to or removed from
+    // `Settings`, this fixture must be updated in the same change, or the
+    // "every historical key loads" claim below silently stops covering it.
+    let fixture = fixture_json(ALL_KEYS_FIXTURE);
+    let written = match serde_json::to_value(teletype_desktop_lib::Settings::default())
+        .expect("serialize default settings")
+    {
+        serde_json::Value::Object(map) => map,
+        other => panic!("Settings did not serialize to an object: {other}"),
+    };
+    let fixture_keys: std::collections::BTreeSet<&String> = fixture.keys().collect();
+    let written_keys: std::collections::BTreeSet<&String> = written.keys().collect();
+    assert_eq!(fixture.len(), 79, "the v0.3.0 settings file has 79 keys");
+    assert_eq!(
+        fixture_keys, written_keys,
+        "fixture keys and the keys Settings writes have drifted"
+    );
+    for key in [
+        "polishProfile",
+        "removeFillerWords",
+        "fillerStrength",
+        "autoApplyTransform",
+        "activeStyleProfile",
+        "learnFromEdits",
+    ] {
+        assert!(fixture.contains_key(key), "fixture is missing {key}");
+    }
+}
+
+#[test]
+fn settings_all_keys_v0_3_0_loads_with_every_value_kept() {
+    let (_tmp, s) = load_settings_fixture(ALL_KEYS_FIXTURE);
+
+    // The load used the file, not the fallback default.
+    assert_eq!(s.hotkey, "option+space");
+    // Fields the consolidated UI shows only through a merged or Advanced
+    // control, or not at all, keep their saved values (spec F1: nothing is
+    // rewritten at load).
+    assert_eq!(
+        s.polish_profile,
+        teletype_core::profile::PolishProfile::Clean
+    );
+    assert!(s.remove_filler_words);
+    assert_eq!(s.filler_strength.as_id(), "standard");
+    assert!(!s.auto_apply_transform);
+    assert_eq!(s.active_style_profile, "style-professional");
+    assert!(!s.learn_from_edits);
+    // Internal fields keep non-default values too.
+    assert!(!s.polish_gate_enabled);
+    assert_eq!(s.polish_gate_threshold_words, 20);
+    assert!(!s.smart_insertion);
+    assert_eq!(s.learn_undo_secs, 30);
+    assert!(!s.learn_names_from_screen);
+    assert!(s.keep_audio_for_self_tests);
+    assert!(s.polish_whole_text_at_end);
+    assert!(s.polish_skip_when_clean);
+    assert_eq!(
+        s.polish_app_profiles.get("com.apple.mail"),
+        Some(&teletype_core::profile::PolishProfile::Structured)
+    );
+
+    // And the Rust cleanup logic reads the stored fields as Light: fillers on
+    // at standard strength with the Clean profile (spec D1).
+    assert_eq!(
+        cleanup_state(&s),
+        teletype_core::cleanup::CleanupLevelState::Light
+    );
+}
+
+#[test]
+fn settings_all_keys_v0_3_0_round_trips_every_key_unchanged() {
+    let (tmp, s) = load_settings_fixture(ALL_KEYS_FIXTURE);
+    let dir = tmp.path().to_path_buf();
+    let store: JsonStore<teletype_desktop_lib::Settings> = JsonStore::new(&dir, "settings.json");
+    store.save(&s).expect("re-save with today's writer");
+
+    let raw = std::fs::read_to_string(dir.join("settings.json")).expect("read re-saved settings");
+    let resaved = match serde_json::from_str::<serde_json::Value>(&raw).expect("re-saved JSON") {
+        serde_json::Value::Object(map) => map,
+        other => panic!("re-saved settings is not an object: {other}"),
+    };
+    let fixture = fixture_json(ALL_KEYS_FIXTURE);
+    let changed: Vec<String> = fixture
+        .iter()
+        .filter(|(k, v)| resaved.get(*k) != Some(*v))
+        .map(|(k, v)| format!("{k}: {v} -> {:?}", resaved.get(k)))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "a load and re-save changed these saved values: {changed:#?}"
+    );
+    assert_eq!(
+        resaved.len(),
+        fixture.len(),
+        "re-save added or dropped keys"
+    );
+
+    let s2 = store.load(Default::default());
+    assert_eq!(
+        cleanup_state(&s2),
+        teletype_core::cleanup::CleanupLevelState::Light
+    );
+}
+
+#[test]
+fn settings_all_keys_read_back_as_each_cleanup_level() {
+    use teletype_core::cleanup::CleanupLevelState as Level;
+    let base = fixture_json(ALL_KEYS_FIXTURE);
+    let cases: [(bool, &str, &str, Level); 6] = [
+        (false, "standard", "off", Level::Off),
+        // Off ignores the strength: removal is off, so the strength is moot.
+        (false, "strict", "off", Level::Off),
+        (true, "standard", "clean", Level::Light),
+        (true, "standard", "natural", Level::Standard),
+        (true, "standard", "structured", Level::Standard),
+        // Combinations no level writes read back as Custom, never as an error.
+        (true, "strict", "natural", Level::Custom),
+    ];
+    for (fillers, strength, profile, expected) in cases {
+        let mut doc = base.clone();
+        doc.insert("removeFillerWords".into(), fillers.into());
+        doc.insert("fillerStrength".into(), strength.into());
+        doc.insert("polishProfile".into(), profile.into());
+        let (_tmp, s) = load_settings_json(&doc);
+        assert_eq!(s.hotkey, "option+space", "{profile}: the file loaded");
+        assert_eq!(
+            cleanup_state(&s),
+            expected,
+            "removeFillerWords={fillers} fillerStrength={strength} polishProfile={profile}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

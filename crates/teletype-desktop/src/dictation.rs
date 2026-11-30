@@ -243,11 +243,120 @@ impl StreamingTake {
 ///
 /// Returns `None` when no inference provider is loaded (the release
 /// whole-text path then runs AutoText-only with the "no LLM model
-/// loaded" notice, exactly as today) or when the store has no auto-apply
-/// transform (nothing to run per segment; the release path behaves the
-/// same). No text is logged.
+/// loaded" notice, exactly as today) or when [`plan_segment_polish`]
+/// declines (no auto-apply transform, auto-apply off, or the take's
+/// resolved profile is Off). No text is logged.
 /// A segment-polish closure: one transcript in, polished transcript out.
 type SegmentPolishFn = Box<dyn Fn(&str) -> Result<String, String> + Send>;
+
+/// F1: everything one segment polish needs, resolved once at install time
+/// with the same profile resolution the live take uses.
+pub(crate) struct SegmentPolishPlan {
+    pub(crate) transform: teletype_core::transforms::TransformDefinition,
+    /// The take's resolved profile (after per-app rows and the Cleanup
+    /// ceiling). Never Off: an Off take installs no segment polisher.
+    pub(crate) profile: teletype_core::profile::PolishProfile,
+    pub(crate) ctx: teletype_core::transforms::prompt::PromptContext,
+}
+
+/// F1: the pure seam behind [`build_segment_polish_fn`]. Mirrors the main
+/// pipeline (`Pipeline::run` fed by `transcribe.rs`):
+///
+/// - `auto_apply_transform` off, or no auto-apply transform: `None`;
+/// - the profile is [`teletype_core::profile::resolve_take_profile`] with
+///   the same app context, per-app rows and global level (so the Cleanup
+///   ceiling and the coding/terminal Off rows apply); Off yields `None`;
+/// - the profile and the user's prompt override are encoded into the
+///   instruction channel exactly as the pipeline does, and the change
+///   budget is the profile contract's (`decide_profile`), as the engine
+///   applies it;
+/// - the take's style phrases reach the prompt only when the profile lets
+///   the model reword (`style_reaches_model`).
+///
+/// Two deliberate differences: the word count is 0 (the take's length is
+/// unknown at install time, so Docs/Notes take their short default) and
+/// the learning bandit is not consulted (a second trial per take would
+/// skew it). Both can only keep the profile at or below the live take's.
+pub(crate) fn plan_segment_polish(
+    settings: &commands::Settings,
+    app_ctx: &teletype_core::context::ApplicationContext,
+    transforms: &teletype_core::transforms::TransformStore,
+    styles: &teletype_core::style::StyleProfileStore,
+    user_profile: &teletype_core::personalization::UserProfile,
+    dictionary: &teletype_core::dictionary::Dictionary,
+    model_id: &str,
+) -> Option<SegmentPolishPlan> {
+    use teletype_core::profile;
+    if !settings.auto_apply_transform {
+        return None;
+    }
+    let transform = transforms.auto_apply().cloned()?;
+    let take_profile = profile::resolve_take_profile(
+        app_ctx,
+        &settings.polish_app_profiles,
+        settings.polish_profile,
+        0,
+        false,
+        |p| p,
+    );
+    let decision =
+        profile::decide_profile(take_profile, model_id, settings.polish_max_change_percent);
+    if take_profile.is_off() || decision.effective.is_off() {
+        return None;
+    }
+    let mut preferences = if user_profile.learn_from_edits {
+        teletype_core::personalization::packet::resolve(user_profile, app_ctx).style
+    } else {
+        teletype_core::personalization::packet::disabled().style
+    };
+    let mut s1_control = user_profile.s1_control;
+    if teletype_core::pipeline::style_reaches_model(take_profile, false) {
+        let take_style = teletype_core::style_category::resolve_take_style(
+            styles,
+            app_ctx,
+            "",
+            &settings.active_style_profile,
+            Some(model_id),
+        );
+        for p in &take_style.phrases {
+            if !preferences.contains(p) {
+                preferences.push(p.clone());
+            }
+        }
+        if let Some(styling) = take_style
+            .tone
+            .and_then(teletype_core::style_category::StyleTone::s1_styling)
+        {
+            s1_control.styling = styling;
+        }
+    }
+    let mut known: Vec<String> = dictionary
+        .known_words()
+        .into_iter()
+        .map(|w| format!("keep '{w}' as written"))
+        .collect();
+    known.sort();
+    let ctx = teletype_core::transforms::prompt::PromptContext {
+        app: Some(app_ctx.clone()),
+        preferences,
+        preferred_terms: known,
+        user_instruction: None,
+        user_override: profile::encode_instruction(
+            take_profile,
+            settings.polish_prompt_override.as_deref(),
+        ),
+        language: user_profile.language.clone(),
+        s1_control,
+        list_style: settings.list_style.resolve(),
+        polish_max_change_percent: decision.budget_percent,
+        screen_terms: Vec::new(),
+    };
+    Some(SegmentPolishPlan {
+        transform,
+        profile: take_profile,
+        ctx,
+    })
+}
 
 fn build_segment_polish_fn(state: &AppState) -> Option<SegmentPolishFn> {
     let provider: Arc<dyn teletype_core::llm::InferenceProvider> = state
@@ -255,31 +364,24 @@ fn build_segment_polish_fn(state: &AppState) -> Option<SegmentPolishFn> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()?;
-    let transforms = state.transforms.get().clone();
-    let transform = transforms.auto_apply().cloned()?;
-    let ctx = {
+    let SegmentPolishPlan {
+        transform,
+        profile,
+        ctx,
+    } = {
         let settings = state.settings();
-        let profile = state.profile.get().clone();
-        let dictionary = state.dictionary.get().clone();
-        let mut known: Vec<String> = dictionary
-            .known_words()
-            .into_iter()
-            .map(|w| format!("keep '{w}' as written"))
-            .collect();
-        known.sort();
-        teletype_core::transforms::prompt::PromptContext {
-            app: None,
-            preferences: Vec::new(),
-            preferred_terms: known,
-            user_instruction: None,
-            user_override: None,
-            language: profile.language.clone(),
-            s1_control: profile.s1_control,
-            list_style: settings.list_style.resolve(),
-            polish_max_change_percent: settings.polish_max_change_percent,
-            screen_terms: Vec::new(),
-        }
+        let app_ctx = state.platform.active_application().unwrap_or_default();
+        plan_segment_polish(
+            &settings,
+            &app_ctx,
+            &state.transforms.get(),
+            &state.styles.get(),
+            &state.profile.get(),
+            &state.dictionary.get(),
+            provider.model_id(),
+        )?
     };
+    tracing::debug!(profile = profile.key(), "segment_polish_installed");
     Some(Box::new(move |text: &str| {
         // The S1-mini path is card-faithful (fixed system prompt +
         // control line, no task prompt), so it cannot be reused here
@@ -2855,6 +2957,7 @@ fn headless_pipeline_run(raw: &str) -> teletype_core::pipeline::PipelineResult {
         auto_apply: true,
         restore_clipboard: true,
         remove_filler_words: true,
+        backtrack_enabled: true,
         // Tier 1 (unconditional removal): the same words the filler pass
         // treats as built-in hesitations and discourse markers, so a
         // filler-only take empties out exactly like production.

@@ -265,13 +265,29 @@ fn collect_rust(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Walk `dir` for `.ts` / `.tsx` files.
+/// True for UI test code: `ui/src/test/`, `ui/src/__tests__/`, and any
+/// `*.test.ts` / `*.test.tsx`. A test that mentions a field proves nothing
+/// about a control or a consumer, so these files never count as a reader
+/// (spec docs/polish-settings-spec.md finding F2).
+fn is_ui_test_path(p: &Path) -> bool {
+    let in_test_dir = p.components().any(|c| {
+        let c = c.as_os_str();
+        c == "test" || c == "__tests__"
+    });
+    let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    in_test_dir || name.contains(".test.")
+}
+
+/// Walk `dir` for production `.ts` / `.tsx` files (test code excluded).
 fn collect_ui(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
+        if is_ui_test_path(&p) {
+            continue;
+        }
         if p.is_dir() {
             collect_ui(&p, out);
         } else if matches!(p.extension().and_then(|s| s.to_str()), Some("ts" | "tsx")) {
@@ -422,6 +438,13 @@ fn every_settings_field_has_a_production_reader() {
         // capture. Not yet implemented; the field is persisted so the UI can
         // save the choice.
         "audioConditioning",
+        // Spec finding F2: the Learning row was removed from the Settings
+        // screen and no Rust code reads the value. It only passed this guard
+        // because a UI test mentioned it. Hidden in the polish spec
+        // (INTERNAL-CONSTANT) until the screen-term boost reads it.
+        "learnNamesFromScreen",
+        // Spec finding F2: same. The row was removed and nothing reads it.
+        "keepAudioForSelfTests",
     ];
 
     let fresh: Vec<&String> = unreachable

@@ -43,10 +43,12 @@ impl StyleProfile {
     }
 }
 
-/// The three built-in profiles.
+/// The built-in profiles: the three legacy styles (Concise, Professional,
+/// Casual) plus the Flow-style tones (Auto, Formal, Very casual, Excited).
+/// Casual is shared: its id is the Casual tone's id.
 pub fn built_ins() -> Vec<StyleProfile> {
     let now = crate::storage::now_ms();
-    [
+    let legacy = [
         StyleProfile {
             id: "style-concise".into(),
             name: "Concise".into(),
@@ -70,37 +72,80 @@ pub fn built_ins() -> Vec<StyleProfile> {
             created_at: now,
             updated_at: now,
         },
-        StyleProfile {
-            id: "style-casual".into(),
-            name: "Casual".into(),
-            description: "Relaxed, friendly, for chat and messages.".into(),
-            style_phrases: vec![
-                "keep a friendly, casual tone".into(),
-                "contractions are fine".into(),
-            ],
-            created_at: now,
-            updated_at: now,
+    ];
+    let tones = crate::style_category::StyleTone::ALL.map(|tone| StyleProfile {
+        id: tone.style_id().into(),
+        name: match tone {
+            crate::style_category::StyleTone::Auto => "Auto".into(),
+            _ => tone.label().into(),
         },
-    ]
-    .to_vec()
+        description: tone.description().into(),
+        style_phrases: tone.phrases(),
+        created_at: now,
+        updated_at: now,
+    });
+    legacy.into_iter().chain(tones).collect()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// The stored collection.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+///
+/// Every field has a serde default, so a store written by an older build
+/// loads with the Flow-style defaults: every category on Auto, styles applied
+/// in browsers and AI chat apps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StyleProfileStore {
     pub profiles: Vec<StyleProfile>,
-    /// Per-app style overrides: normalized app key (lowercased app name) →
-    /// style profile id. Persisted in the same store as the profiles.
+    /// Per-app style overrides: normalized app key (lowercased bundle id or
+    /// app name) to style profile id. Category keys are reserved and never
+    /// stored here (see [`crate::style_category::is_reserved_app_key`]).
     pub app_style_overrides: BTreeMap<String, String>,
+    /// The tone each of the four app categories uses.
+    pub category_styles: crate::style_category::CategoryStyles,
+    /// Browsers get the "Everything else" style when true, none when false.
+    #[serde(default = "default_true")]
+    pub apply_in_browsers: bool,
+    /// AI chat apps get the "Everything else" style when true, none when
+    /// false.
+    #[serde(default = "default_true")]
+    pub apply_in_ai_chat: bool,
+}
+
+impl Default for StyleProfileStore {
+    fn default() -> Self {
+        Self {
+            profiles: Vec::new(),
+            app_style_overrides: BTreeMap::new(),
+            category_styles: crate::style_category::CategoryStyles::default(),
+            apply_in_browsers: true,
+            apply_in_ai_chat: true,
+        }
+    }
 }
 
 impl StyleProfileStore {
     pub fn with_built_ins() -> Self {
         Self {
             profiles: built_ins(),
-            app_style_overrides: BTreeMap::new(),
+            ..Self::default()
         }
+    }
+
+    /// Adds any built-in profile the store lacks (a store saved by an older
+    /// build), leaving existing profiles untouched. Returns how many were
+    /// added.
+    pub fn ensure_built_ins(&mut self) -> usize {
+        let missing: Vec<StyleProfile> = built_ins()
+            .into_iter()
+            .filter(|b| self.get(&b.id).is_none())
+            .collect();
+        let added = missing.len();
+        self.profiles.extend(missing);
+        added
     }
 
     pub fn get(&self, id: &str) -> Option<&StyleProfile> {
@@ -168,11 +213,17 @@ impl StyleProfileStore {
         if key.is_empty() {
             return Err("App key must not be empty".into());
         }
+        if crate::style_category::is_reserved_app_key(&key) {
+            return Err(format!(
+                "\"{key}\" is a style category, not an app. Pick an app instead."
+            ));
+        }
         if style_id.is_empty() {
             self.app_style_overrides.remove(&key);
             return Ok(());
         }
-        if self.get(style_id).is_none() {
+        let builtin_tone = crate::style_category::StyleTone::from_style_id(style_id).is_some();
+        if self.get(style_id).is_none() && !builtin_tone {
             return Err("Profile not found".into());
         }
         self.app_style_overrides.insert(key, style_id.to_string());
@@ -250,10 +301,7 @@ pub fn default_style_for_app(app_type: &crate::context::AppType, active_style: &
 }
 
 fn is_builtin(p: &StyleProfile) -> bool {
-    matches!(
-        p.id.as_str(),
-        "style-concise" | "style-professional" | "style-casual"
-    )
+    built_ins().iter().any(|b| b.id == p.id)
 }
 
 /// How a model is told about the user's writing style.
@@ -358,7 +406,7 @@ mod tests {
     #[test]
     fn built_ins_present_and_active_phrases_resolve() {
         let store = StyleProfileStore::with_built_ins();
-        assert_eq!(store.profiles.len(), 3);
+        assert_eq!(store.profiles.len(), 7);
         assert_eq!(store.active_phrases("style-concise").len(), 3);
         assert!(store.active_phrases("nope").is_empty());
     }

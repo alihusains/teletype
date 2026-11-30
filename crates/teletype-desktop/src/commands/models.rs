@@ -1095,11 +1095,15 @@ fn polish_profile_info_for(
 ) -> teletype_core::profile::PolishProfileInfo {
     use teletype_core::profile::{self, PolishProfileInfo};
     let model_id = active_polish_model_id(settings);
-    let resolved = profile::resolve_profile(
+    // Same resolution and Cleanup ceiling as a take (B1), without the
+    // bandit: the info command reports the contract, not a learned trial.
+    let resolved = profile::resolve_take_profile(
         app_ctx,
         &settings.polish_app_profiles,
         settings.polish_profile,
         0,
+        false,
+        |p| p,
     );
     let decision = profile::decide_profile(resolved, &model_id, settings.polish_max_change_percent);
     PolishProfileInfo::new(
@@ -2908,6 +2912,7 @@ pub async fn transcribe_file(
             auto_apply: settings.auto_apply_transform,
             restore_clipboard: settings.restore_clipboard,
             remove_filler_words: settings.remove_filler_words,
+            backtrack_enabled: crate::commands::cleanup::settings_backtrack_enabled(&settings),
             filler_words: settings.filler_words.clone(),
             filler_strength: settings.filler_strength.to_core(),
             restore_emoji: settings.restore_emoji,
@@ -2922,7 +2927,25 @@ pub async fn transcribe_file(
             word_checker: &teletype_core::dictionary::EDIT_DISTANCE_CHECKER,
             list_style: settings.list_style.resolve(),
             polish_max_change_percent: settings.polish_max_change_percent,
-            polish_prompt_override: settings.polish_prompt_override.clone(),
+            // B1: encode the take profile so the Cleanup level caps file
+            // transcription the same way it caps a live take. Without the
+            // marker the pipeline would fall back to the category table and
+            // polish email even at Off.
+            polish_prompt_override: {
+                let app_ctx = platform.active_application().unwrap_or_default();
+                let take_profile = teletype_core::profile::resolve_take_profile(
+                    &app_ctx,
+                    &settings.polish_app_profiles,
+                    settings.polish_profile,
+                    raw.split_whitespace().count(),
+                    false,
+                    |p| p,
+                );
+                teletype_core::profile::encode_instruction(
+                    take_profile,
+                    settings.polish_prompt_override.as_deref(),
+                )
+            },
             screen_terms: &[],
         };
         let result = pipeline.run(

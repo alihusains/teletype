@@ -23,7 +23,19 @@
 //!   drops the pronoun and keeps the particle -> "send over the deck".
 //! * A repeated connector is repair framing, not the repaired word: "to
 //!   Sarah, i mean, to Priya" contrasts on "Priya".
-//! * Cue + no replacement -> keep the text unchanged (ambiguous; never guess).
+//! * Cue + no replacement -> keep the text unchanged (ambiguous; never guess),
+//!   except for an explicit cancellation (see below).
+//! * Cancel with no replacement: "scratch that", "strike that", "forget
+//!   that" or "cancel that" that ends its sentence (or the take) and follows
+//!   a comma or a sentence stop retracts the clause before it: "Lunch is at noon. Bring your laptop. Scratch that." -> "Lunch is at
+//!   noon." After a sentence stop the previous sentence is retracted; after a
+//!   comma only the comma-delimited clause is. A sentence-initial lead-in
+//!   ("Actually,", "Wait,", "Oh,") belongs to the cue. A cancellation that
+//!   would retract the whole take keeps the text unchanged. "never mind" is
+//!   not a cancel cue: it too often closes a thought ("I was going to ask
+//!   you something. Never mind.") and deleting the clause would lose real
+//!   content. It still repairs a name with a contrasting replacement
+//!   ("invite Frank, never mind, Gordon").
 //! * `actually` as emphasis -> keep (no contrasting replacement nearby).
 //! * Never delete the first or last word of the take unless it is explicitly
 //!   retracted by a cue.
@@ -82,7 +94,9 @@ pub fn resolve_backtracks(text: &str, language: &str) -> String {
         }
     }
     drop_duplicated_leading_function_word(&tokens, &mut remove, &retractions);
-    if remove.iter().all(|&r| !r) {
+    // Nothing to remove, or everything: several cancellations can together
+    // retract the whole take, and an empty delivery is never right.
+    if remove.iter().all(|&r| !r) || remove.iter().all(|&r| r) {
         return text.to_string();
     }
     build_output(text, &tokens, &remove, &strip_after)
@@ -243,6 +257,18 @@ const STRONG_CUES: &[&str] = &[
 /// Frank, sorry Gordon" retracts a name, but "sorry, I will be late" is an
 /// apology, not a retraction.
 const NAME_CUES: &[&str] = &["sorry", "i mean", "never mind"];
+
+/// Cues that, with nothing after them in their sentence, cancel the clause
+/// before them outright ("Bring your laptop. Scratch that.").
+/// "never mind" is deliberately absent (finding F8): it closes thoughts as
+/// often as it retracts them, and a wrong cancel deletes real content.
+const CANCEL_CUES: &[&str] = &["scratch that", "strike that", "forget that", "cancel that"];
+
+/// Sentence-initial words that lead into a cancellation and are removed with
+/// it: "Actually, scratch that." / "Wait, forget that."
+const CANCEL_LEAD_INS: &[&str] = &[
+    "actually", "oh", "wait", "no", "okay", "ok", "um", "uh", "so", "sorry",
+];
 
 // `actually` as a retraction cue is only trustworthy mid-sentence with a
 // contrasting replacement right after it ("meet at five, actually six");
@@ -417,7 +443,7 @@ fn find_retractions(tokens: &[Token]) -> Vec<Retraction> {
     let n = tokens.len();
     let mut out: Vec<Retraction> = Vec::new();
     let mut i = 0usize;
-    while i < n {
+    'tokens: while i < n {
         // A quoted or punct-led token can never open a cue ("he said
         // \"no wait\"" / "(no wait) the build passes").
         if tokens[i].quoted
@@ -461,6 +487,22 @@ fn find_retractions(tokens: &[Token]) -> Vec<Retraction> {
             {
                 rep += 1;
             }
+            // A cancellation with nothing after it in its sentence retracts
+            // the clause before it outright.
+            if CANCEL_CUES.contains(&cue) {
+                if let Some(start) = retract_cancelled_clause(tokens, cue_start, cue_end) {
+                    out.push(Retraction {
+                        start,
+                        len: cue_end - start,
+                        keep_both: false,
+                        strip_comma: false,
+                        extra_removals: Vec::new(),
+                        strip_comma_at: None,
+                    });
+                    i = cue_end;
+                    continue 'tokens;
+                }
+            }
             // What does the cue retract?
             let retracted = match cue {
                 "actually" => retract_after_actuality(tokens, cue_start, rep, n),
@@ -494,11 +536,11 @@ fn find_retractions(tokens: &[Token]) -> Vec<Retraction> {
                 });
                 // Skip past the retracted span and the cue.
                 i = cue_end;
-                continue;
+                continue 'tokens;
             }
             // The cue is present but nothing safe was retracted: move on.
             i = cue_end;
-            continue;
+            continue 'tokens;
         }
         i += 1;
     }
@@ -515,6 +557,77 @@ fn find_retractions(tokens: &[Token]) -> Vec<Retraction> {
         cleaned.push(r);
     }
     cleaned
+}
+
+/// True when token `k` opens a sentence or a line.
+fn starts_sentence(tokens: &[Token], k: usize) -> bool {
+    k == 0 || tokens[k - 1].is_sentence_stop() || tokens[k - 1].gap.contains('\n')
+}
+
+/// Cancel with no replacement: returns the first token of the span retracted
+/// by the cancellation cue at `cue_start..cue_end` (the span runs to
+/// `cue_end`), or `None` when the cue is not a clear cancellation.
+///
+/// It is a cancellation only when all of these hold:
+///
+/// * nothing follows the cue in its sentence: the cue ends the take, carries
+///   a sentence stop, or ends a line;
+/// * the cue (after any sentence-initial lead-in such as "Actually,") follows
+///   a comma, a semicolon, a sentence stop or a line break, so "Don't forget
+///   that." and "Can you cancel that?" are never touched;
+/// * the retracted clause holds a content word, has no quoted token, and is
+///   not the whole take (deleting everything the speaker said is never
+///   delivered; the raw text is kept instead).
+fn retract_cancelled_clause(tokens: &[Token], cue_start: usize, cue_end: usize) -> Option<usize> {
+    let n = tokens.len();
+    let cue_last = &tokens[cue_end - 1];
+    if cue_end < n && !cue_last.is_sentence_stop() && !cue_last.gap.contains('\n') {
+        return None;
+    }
+    // "Actually, scratch that." / "Wait, forget that.": the lead-in goes too.
+    let mut lead = cue_start;
+    while lead > 0 {
+        let prev = &tokens[lead - 1];
+        if prev.quoted || prev.is_sentence_stop() || !CANCEL_LEAD_INS.contains(&prev.bare.as_str())
+        {
+            break;
+        }
+        lead -= 1;
+    }
+    if lead < cue_start && !starts_sentence(tokens, lead) {
+        lead = cue_start;
+    }
+    if lead == 0 {
+        return None;
+    }
+    let prev = &tokens[lead - 1];
+    let sentence_scope = prev.is_sentence_stop() || prev.gap.contains('\n');
+    let clause_scope = !sentence_scope && matches!(prev.trailing_punct(), ',' | ';');
+    if !sentence_scope && !clause_scope {
+        return None;
+    }
+    // Walk left to the start of the retracted sentence (or clause).
+    let mut start = lead - 1;
+    while start > 0 {
+        let p = &tokens[start - 1];
+        if p.is_sentence_stop() || p.gap.contains('\n') {
+            break;
+        }
+        if clause_scope && matches!(p.trailing_punct(), ',' | ';') {
+            break;
+        }
+        start -= 1;
+    }
+    if start == 0 && cue_end >= n {
+        return None;
+    }
+    if !(start..lead).any(|k| is_content_word(&tokens[k])) {
+        return None;
+    }
+    if (start..cue_end).any(|k| tokens[k].quoted) {
+        return None;
+    }
+    Some(start)
 }
 
 /// The clause a cue at `cue_start` retracts, or `None` when nothing safe can
@@ -680,8 +793,15 @@ fn retract_clause_before_cue(
     // sentence. Only retract a no-punctuation clause when the clause itself
     // is an unambiguous fact (a number, day/time, proper noun, or code-like
     // token); otherwise leave the text unchanged and let the model decide.
-    if !boundary_punct && !clause_is_unambiguous_fact(tokens, clause_end, cue_start) {
-        return None;
+    if !boundary_punct {
+        // "Email Kevin sorry Kayla": the walk reached the start of the text,
+        // but only the trailing fact ("Kevin") is retracted, never the verb.
+        while clause_end + 1 < cue_start && !is_fact_in_context(tokens, clause_end) {
+            clause_end += 1;
+        }
+        if !clause_is_unambiguous_fact(tokens, clause_end, cue_start) {
+            return None;
+        }
     }
     // The clause is clause_end..cue_start.
     let clause_len = cue_start - clause_end;
@@ -1004,7 +1124,12 @@ fn is_contrast_word(bare: &str, original_first_alpha: Option<char>) -> bool {
     if TIME_WORDS.contains(&bare) {
         return true;
     }
-    // Proper noun: capitalised in the original text (a name or entity).
+    // Proper noun: capitalised in the original text (a name or entity). The
+    // pronoun "I" is always capitalised and is never a repaired name: "never
+    // mind, I found it" is a new thought, not a correction.
+    if PRONOUNS.contains(&bare) {
+        return false;
+    }
     if let Some(c) = original_first_alpha {
         if c.is_uppercase() {
             return true;
@@ -1031,6 +1156,17 @@ fn replacement_head(tokens: &[Token], clause_start: usize, replacement: usize, n
     }
     let lead = tokens[replacement].bare.as_str();
     let next = &tokens[replacement + 1];
+    // "room 4, actually room 6" / "March 3, no wait, March 4": the word
+    // before the retracted value is repeated in front of the new value; the
+    // contrast is on the value, and the repeat is dropped from the output.
+    if clause_start > 0
+        && !lead.is_empty()
+        && lead == tokens[clause_start - 1].bare
+        && !NON_FACTS.contains(&next.bare.as_str())
+        && is_fact_token(next)
+    {
+        return replacement + 1;
+    }
     if next.bare.is_empty() || NON_FACTS.contains(&next.bare.as_str()) || next.is_sentence_stop() {
         return replacement;
     }
@@ -1066,18 +1202,33 @@ fn is_name_like(bare: &str) -> bool {
 /// version, email, percentage, clock time). These are safe to retract
 /// without a punctuation boundary; a common lowercase noun is not.
 fn is_fact_token(tok: &Token) -> bool {
-    let first_alpha = tok.text.chars().find(|c| c.is_alphabetic());
+    fact_token(tok, true)
+}
+
+/// [`is_fact_token`] in context: a capital letter on a sentence-initial word
+/// is grammar, not evidence of a name ("Please scratch that item").
+fn is_fact_in_context(tokens: &[Token], k: usize) -> bool {
+    fact_token(&tokens[k], !starts_sentence(tokens, k))
+}
+
+fn fact_token(tok: &Token, trust_capital: bool) -> bool {
+    let first_alpha = if trust_capital {
+        tok.text.chars().find(|c| c.is_alphabetic())
+    } else {
+        None
+    };
     if is_contrast_word(&tok.bare, first_alpha) || tok.bare.chars().any(|c| c.is_ascii_digit()) {
         return true;
     }
     // Code-like or formatted token: any interior punctuation after trimming
     // sentence punctuation from the edges ("a|b", "v1.2.3", "[report.pdf]",
     // "FEATURE_FLAGS", "state-of-the-art"). A common word with a trailing
-    // comma is not code-like.
+    // comma is not code-like, and neither is a contraction ("Don't").
     let core = tok
         .text
         .trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | '"' | '\'' | ';' | ':'));
-    core.chars().any(|c| !c.is_alphanumeric())
+    core.chars()
+        .any(|c| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
 }
 
 /// True when a token is a person or entity name (not a number, day, or
@@ -1172,10 +1323,10 @@ fn clause_is_unambiguous_fact(tokens: &[Token], start: usize, end: usize) -> boo
         return false;
     }
     if end - start == 1 {
-        return is_fact_token(&tokens[start]);
+        return is_fact_in_context(tokens, start);
     }
     // The retracted value itself is the last token of the clause.
-    if is_fact_token(&tokens[end - 1]) {
+    if is_fact_in_context(tokens, end - 1) {
         return true;
     }
     let has_number = (start..end).any(|k| {
@@ -1213,10 +1364,17 @@ fn drop_duplicated_leading_function_word(
         }
         let before = ret.start - 1;
         let repeated = tokens[before].bare.as_str();
+        // A content word repeats only as framing before a new value: "room 4,
+        // actually room 6", "Tell Alex, no wait, tell Jordan".
+        let framing = NON_FACTS.contains(&repeated)
+            || tokens
+                .get(after + 1)
+                .is_some_and(|t| !NON_FACTS.contains(&t.bare.as_str()) && is_fact_token(t));
         if !remove[before]
+            && !tokens[before].is_sentence_stop()
             && !repeated.is_empty()
             && repeated == tokens[after].bare
-            && NON_FACTS.contains(&repeated)
+            && framing
         {
             remove[after] = true;
         }
@@ -1247,8 +1405,17 @@ fn build_output(text: &str, tokens: &[Token], remove: &[bool], strip_comma: &[bo
             }
         }
     }
+    // When the take's tail is removed ("..., and I added charts, strike
+    // that"), the last kept token must not end on a dangling comma.
+    let last_kept = (0..tokens.len()).rev().find(|&k| !remove[k]);
+    let tail_removed = last_kept.is_some_and(|k| k + 1 < tokens.len());
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
+    // The whitespace owed before the next kept token. It is deferred so a
+    // removed run that ends a line replaces the kept token's trailing space
+    // with the line break instead of leaving "ready. \n".
+    let mut pending_gap = String::new();
+    let mut kept_seen = false;
     for (i, tok) in tokens.iter().enumerate() {
         debug_assert!(
             tok.start >= cursor,
@@ -1262,24 +1429,40 @@ fn build_output(text: &str, tokens: &[Token], remove: &[bool], strip_comma: &[bo
         if remove[i] {
             // Preserve line structure: if the removed token's gap contains a
             // newline, emit the newline so lines don't merge.
-            if tok.gap.contains('\n') {
-                if let Some(nl_pos) = tok.gap.find('\n') {
-                    out.push_str(&tok.gap[nl_pos..]);
+            // A removed run at the very start of the take owes no line break.
+            if let Some(nl_pos) = tok.gap.find('\n').filter(|_| kept_seen) {
+                if !pending_gap.contains('\n') {
+                    pending_gap.clear();
                 }
+                pending_gap.push_str(&tok.gap[nl_pos..]);
             }
         } else {
-            let text_to_emit = if strip_comma[i] && tok.trailing_punct() == ',' {
-                &tok.text[..tok.text.len() - 1]
-            } else {
-                &tok.text
-            };
+            kept_seen = true;
+            out.push_str(&pending_gap);
+            pending_gap.clear();
+            let mut text_to_emit = tok.text.as_str();
+            if strip_comma[i] && tok.trailing_punct() == ',' {
+                text_to_emit = &text_to_emit[..text_to_emit.len() - 1];
+            }
+            let closes_clause = append_stop[i].is_some() || (tail_removed && last_kept == Some(i));
+            if closes_clause && text_to_emit.ends_with([',', ';', ':']) {
+                text_to_emit = &text_to_emit[..text_to_emit.len() - 1];
+            }
             out.push_str(text_to_emit);
             if let Some(stop) = append_stop[i] {
                 out.push(stop);
             }
-            out.push_str(&tok.gap);
+            pending_gap.push_str(&tok.gap);
         }
         cursor = tok.start + tok.text.len() + tok.gap.len();
+    }
+    if tail_removed {
+        // The removed tail owns the take's trailing whitespace.
+        if let Some(last) = tokens.last() {
+            out.push_str(&last.gap);
+        }
+    } else {
+        out.push_str(&pending_gap);
     }
     if cursor < text.len() {
         out.push_str(&text[cursor..]);
@@ -3355,5 +3538,152 @@ mod tests {
             eprintln!("OUT: {out}");
             eprintln!();
         }
+    }
+
+    // ── B3: cancel with no replacement ─────────────────────────────────────
+
+    #[test]
+    fn cancel_retracts_previous_sentence() {
+        assert_eq!(
+            r("Lunch is at noon. Bring your laptop. Scratch that."),
+            "Lunch is at noon."
+        );
+        assert_eq!(
+            r("Thanks. Let's push the launch. Forget that. We ship on time."),
+            "Thanks. We ship on time."
+        );
+    }
+
+    #[test]
+    fn cancel_after_comma_retracts_only_that_clause() {
+        assert_eq!(
+            r("Book the flight for Monday, and add a hotel, scratch that."),
+            "Book the flight for Monday."
+        );
+        assert_eq!(
+            r("The report is done, and I added charts, strike that"),
+            "The report is done"
+        );
+    }
+
+    #[test]
+    fn cancel_takes_a_sentence_initial_lead_in() {
+        assert_eq!(
+            r("I'm free. Let's grab dinner at 7. Actually, scratch that."),
+            "I'm free."
+        );
+        assert_eq!(
+            r("The invoice is ready. Send it to Acme. Wait, forget that."),
+            "The invoice is ready."
+        );
+    }
+
+    #[test]
+    fn cancel_never_retracts_the_whole_take() {
+        for input in [
+            "Never mind.",
+            "Call Mike at noon. Scratch that.",
+            "Book it for Monday, scratch that.\n",
+            "Call Mike. Scratch that. Call Ann. Scratch that.",
+        ] {
+            assert_eq!(r(input), input);
+        }
+    }
+
+    #[test]
+    fn cancel_needs_a_boundary_before_the_cue() {
+        for input in [
+            "Don't forget that.",
+            "Can you cancel that?",
+            "She said never mind.",
+            "I told him. You can forget that.",
+        ] {
+            assert_eq!(r(input), input);
+        }
+    }
+
+    #[test]
+    fn cancel_followed_by_more_words_is_not_a_cancel() {
+        let input = "The meeting is on Friday, never mind the agenda.";
+        assert_eq!(r(input), input);
+    }
+
+    #[test]
+    fn cancel_keeps_line_breaks_without_trailing_space() {
+        assert_eq!(
+            r("Hi team,\nThe demo is ready. Send me feedback. Scratch that.\nThanks"),
+            "Hi team,\nThe demo is ready.\nThanks"
+        );
+        assert_eq!(
+            r("Send the file to Ana. Scratch that\nSend it to Ben."),
+            "Send it to Ben."
+        );
+    }
+
+    #[test]
+    fn cancel_is_idempotent() {
+        let once = r("Call the vendor. Ask about the discount. Scratch that. Ask about dates.");
+        assert_eq!(once, "Call the vendor. Ask about dates.");
+        assert_eq!(r(&once), once);
+    }
+
+    // ── B3: Flow example, repeated framing, and false positives ───────────
+
+    #[test]
+    fn flow_coffee_example() {
+        assert_eq!(r("Let's do coffee at 2 actually 3"), "Let's do coffee at 3");
+    }
+
+    #[test]
+    fn repeated_word_before_new_value_is_not_duplicated() {
+        assert_eq!(
+            r("The meeting is in room 4, actually room 6"),
+            "The meeting is in room 6"
+        );
+        assert_eq!(
+            r("Schedule it for March 3, no wait, March 4"),
+            "Schedule it for March 4"
+        );
+        assert_eq!(r("Tell Alex, no wait, tell Jordan"), "Tell Jordan");
+    }
+
+    #[test]
+    fn unpunctuated_correction_retracts_only_the_fact() {
+        assert_eq!(
+            r("Email Kevin sorry Kayla about the contract"),
+            "Email Kayla about the contract"
+        );
+    }
+
+    #[test]
+    fn sentence_initial_capital_and_contractions_are_not_facts() {
+        for input in [
+            "Don't forget that the office closes at 5",
+            "Please scratch that item off the list",
+        ] {
+            assert_eq!(r(input), input);
+        }
+    }
+
+    /// F8: "never mind" is not a cancel cue on its own. It too often closes
+    /// a thought ("I was going to ask you something. Never mind.") or
+    /// shrugs ("it works, never mind"), and deleting the clause before it
+    /// loses real content.
+    #[test]
+    fn never_mind_alone_never_deletes_content() {
+        for input in [
+            "Hey, I was going to ask you something. Never mind. See you tomorrow.",
+            "Great, it works, never mind.",
+            "The invoice is ready. Send it to Acme. Wait, never mind.",
+            "Sounds good. Should we invite Dana? Never mind.",
+        ] {
+            assert_eq!(r(input), input);
+        }
+    }
+
+    #[test]
+    fn pronoun_i_is_not_a_replacement_name() {
+        let input = "I need help. Oh wait, never mind, I found it.";
+        assert_eq!(r(input), input);
     }
 }

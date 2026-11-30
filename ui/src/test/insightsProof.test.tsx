@@ -239,7 +239,7 @@ describe("Insights proof screen", () => {
     fireEvent.click(screen.getByRole("button", { name: "AutoText" }));
     expect(onNavigate).toHaveBeenCalledWith("autotext");
 
-    fireEvent.click(screen.getByRole("button", { name: "Tune AI Polish" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tune Polish" }));
     expect(onNavigate).toHaveBeenCalledWith("transforms");
   });
 

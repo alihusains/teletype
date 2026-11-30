@@ -1,0 +1,14 @@
+{"id": "g13-001", "input": "one buy milk two call mom three pay rent", "expected": "1. Buy milk\n2. Call mom\n3. Pay rent", "notes": "numbered, digits and markers removed"}
+{"id": "g13-002", "input": "one, send the invoice, two, book the flight", "expected": "1. Send the invoice\n2. Book the flight", "notes": "numbered with commas around markers"}
+{"id": "g13-003", "input": "first review the draft second fix the typos third send it", "expected": "1. Review the draft\n2. Fix the typos\n3. Send it", "notes": "first second third ordinals"}
+{"id": "g13-004", "input": "first, check the logs, second, restart the service", "expected": "1. Check the logs\n2. Restart the service", "notes": "ordinals with commas"}
+{"id": "g13-005", "input": "my list is one apples two pears", "expected": "My list is:\n1. Apples\n2. Pears", "notes": "lead-in kept, list follows"}
+{"id": "g13-006", "input": "one open the app two tap settings three enable sync four restart", "expected": "1. Open the app\n2. Tap settings\n3. Enable sync\n4. Restart", "notes": "four items"}
+{"id": "g13-007", "input": "first design second build third test fourth ship", "expected": "1. Design\n2. Build\n3. Test\n4. Ship", "notes": "four ordinals"}
+{"id": "g13-008", "input": "todo one pay the bill two water the plants", "expected": "Todo:\n1. Pay the bill\n2. Water the plants", "notes": "label before the list"}
+{"id": "g13-009", "input": "steps are first mix the flour second add water", "expected": "Steps are:\n1. Mix the flour\n2. Add water", "notes": "ordinal list after lead-in"}
+{"id": "g13-010", "input": "one, call the vendor, two, update the roadmap, three, email legal", "expected": "1. Call the vendor\n2. Update the roadmap\n3. Email legal", "notes": "three items with commas"}
+{"id": "g13-011", "input": "first email sam second book the room", "expected": "1. Email Sam\n2. Book the room", "notes": "proper noun capitalized in item"}
+{"id": "g13-012", "input": "one wash the car two buy gas", "expected": "1. Wash the car\n2. Buy gas", "notes": "two-item list"}
+{"id": "g13-013", "input": "agenda one budget two hiring three roadmap", "expected": "Agenda:\n1. Budget\n2. Hiring\n3. Roadmap", "notes": "short noun items"}
+{"id": "g13-014", "input": "first, pack the bags, second, lock the door", "expected": "1. Pack the bags\n2. Lock the door", "notes": "ordinals with commas"}

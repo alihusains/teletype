@@ -11,18 +11,18 @@ import HomeScreen from "./screens/HomeScreen";
 import DictationScreen from "./screens/DictationScreen";
 import InsightsScreen from "./screens/InsightsScreen";
 import DictionaryScreen from "./screens/DictionaryScreen";
-import StylesScreen from "./screens/StylesScreen";
 import CommandModeScreen from "./screens/CommandModeScreen";
 import NotetakerScreen from "./screens/NotetakerScreen";
 import TransformsScreen from "./screens/TransformsScreen";
 import AutoTextScreen from "./screens/AutoTextScreen";
-import PersonalizationScreen from "./screens/PersonalizationScreen";
 import ModelsScreen from "./screens/ModelsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
+import { isSettingsTab, type SettingsTabId } from "./settings/tabs/shared";
 import OnboardingScreen from "./screens/OnboardingScreen";
 import { shouldShowPermissionRepair, type Permission } from "./lib/permissions";
 import DeveloperScreen from "./screens/DeveloperScreen";
 import { useRuntimeStatus } from "./lib/runtimeStatus";
+import { DEFAULT_POLISH_TAB, resolveRoute, type PolishTab } from "./screens/polish/polishRoutes";
 
 type Screen =
   | "home"
@@ -31,10 +31,8 @@ type Screen =
   | "transforms"
   | "autotext"
   | "dictionary"
-  | "style"
   | "command-mode"
   | "notetaker"
-  | "personalization"
   | "models"
   | "settings"
   | "developer";
@@ -61,17 +59,10 @@ const NAV_GROUPS_BASE: { label: string; items: NavItem[] }[] = [
   {
     label: "Process",
     items: [
-      { id: "transforms", label: "AI Polish", icon: "sparkles" },
+      { id: "transforms", label: "Polish", icon: "sparkles" },
       { id: "autotext", label: "AutoText", icon: "autotext" },
       { id: "dictionary", label: "Dictionary", icon: "dictionary" },
-      { id: "style", label: "Style", icon: "style" },
       { id: "command-mode", label: "Command Mode", icon: "zap" },
-    ],
-  },
-  {
-    label: "You",
-    items: [
-      { id: "personalization", label: "Personalization", icon: "personalization" },
     ],
   },
   {
@@ -82,6 +73,10 @@ const NAV_GROUPS_BASE: { label: string; items: NavItem[] }[] = [
     ],
   },
 ];
+
+// Style and Personalization are tabs inside Polish now (owner decision Q5, spec
+// P2-1). Their old ids still work as deep links through ROUTE_ALIASES in
+// screens/polish/polishRoutes.ts.
 
 // The screen ids a `navigate` event may carry: every sidebar entry, plus the
 // Developer tab, which only joins the nav when it is enabled.
@@ -99,6 +94,13 @@ const APP_ICON_SRC: Record<string, string> = {
 export default function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const [focusShortcuts, setFocusShortcuts] = useState(false);
+  // The Polish tab lives here, not in the screen, so a `transforms:<tab>` link
+  // can pick it and it survives leaving Polish and coming back.
+  const [polishTab, setPolishTab] = useState<PolishTab>(DEFAULT_POLISH_TAB);
+  // The Settings tab a `settings:<tab>` link asked for. Only real tab ids are
+  // passed on; "settings:shortcuts" is the Shortcuts jump handled by
+  // focusShortcuts, and a bare "settings" clears it so the same link works twice.
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId | undefined>(undefined);
   const [dictationState, setDictationState] = useState<string>("idle");
   const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
   // Decided once at launch: onboarding was done earlier but a required
@@ -192,19 +194,23 @@ export default function App() {
   // emits `navigate` with a screen id (crates/teletype-desktop/src/tray.rs), as
   // does `open_main_window(route)`, and the cross-screen links in Settings emit
   // the same event. An unknown route is ignored rather than blanking the UI.
-  useTauriEvent<string>("navigate", ({ payload }) => {
-    // "settings:shortcuts" is a deep link, not a screen: it lands on the
-    // single canonical Shortcuts section inside Settings.
-    if (payload === "settings:shortcuts") {
-      setFocusShortcuts(true);
-      setScreen("settings");
-    } else if (NAVIGABLE_SCREENS.includes(payload as Screen)) {
-      setFocusShortcuts(false);
-      setScreen(payload as Screen);
-    } else {
-      console.warn(`[teletype] navigate("${payload}"): unknown screen`);
+  //
+  // Every route, from an event or from a screen's onNavigate prop, goes through
+  // goTo so the alias table and `screen:tab` links behave the same everywhere.
+  const goTo = (route: string) => {
+    const target = resolveRoute(route, NAVIGABLE_SCREENS);
+    if (!target) {
+      console.warn(`[teletype] navigate("${route}"): unknown screen`);
+      return;
     }
-  });
+    // "settings:shortcuts" lands on the single canonical Shortcuts section
+    // inside Settings.
+    setFocusShortcuts(target.screen === "settings" && target.tab === "shortcuts");
+    if (target.screen === "transforms" && target.tab) setPolishTab(target.tab as PolishTab);
+    if (target.screen === "settings") setSettingsTab(isSettingsTab(target.tab) ? target.tab : undefined);
+    setScreen(target.screen as Screen);
+  };
+  useTauriEvent<string>("navigate", ({ payload }) => goTo(payload));
 
   // Launch-time permission check (once). Settings may still be loading, so it
   // uses the settings' own answer for "onboarding done" rather than the
@@ -750,22 +756,24 @@ export default function App() {
               preserves component state (fetched data, scroll position, form
               inputs) across tab switches — no re-fetch, no flash. */}
           <div style={{ display: screen === "home" ? "block" : "none" }}>
-            <HomeScreen onNavigate={(s) => setScreen(s as Screen)} active={screen === "home"} />
+            <HomeScreen onNavigate={goTo} active={screen === "home"} />
           </div>
           <div style={{ display: screen === "dictation" ? "block" : "none" }}>
             <DictationScreen active={screen === "dictation"} />
           </div>
           <div style={{ display: screen === "insights" ? "block" : "none" }}>
-            <InsightsScreen onNavigate={(s) => setScreen(s as Screen)} active={screen === "insights"} />
+            <InsightsScreen onNavigate={goTo} active={screen === "insights"} />
           </div>
           <div style={{ display: screen === "transforms" ? "block" : "none" }}>
-            <TransformsScreen onNavigate={(s) => setScreen(s as Screen)} active={screen === "transforms"} />
+            <TransformsScreen
+              onNavigate={goTo}
+              active={screen === "transforms"}
+              tab={polishTab}
+              onTabChange={setPolishTab}
+            />
           </div>
           <div style={{ display: screen === "dictionary" ? "block" : "none" }}>
             <DictionaryScreen active={screen === "dictionary"} />
-          </div>
-          <div style={{ display: screen === "style" ? "block" : "none" }}>
-            <StylesScreen />
           </div>
           <div style={{ display: screen === "command-mode" ? "block" : "none" }}>
             <CommandModeScreen />
@@ -776,14 +784,11 @@ export default function App() {
           <div style={{ display: screen === "autotext" ? "block" : "none" }}>
             <AutoTextScreen active={screen === "autotext"} />
           </div>
-          <div style={{ display: screen === "personalization" ? "block" : "none" }}>
-            <PersonalizationScreen />
-          </div>
           <div style={{ display: screen === "models" ? "block" : "none" }}>
             <ModelsScreen active={screen === "models"} />
           </div>
           <div style={{ display: screen === "settings" ? "block" : "none" }}>
-            <SettingsScreen active={screen === "settings"} focusShortcuts={focusShortcuts} />
+            <SettingsScreen active={screen === "settings"} focusShortcuts={focusShortcuts} tab={settingsTab} />
           </div>
           <div style={{ display: screen === "developer" ? "block" : "none" }}>
             <DeveloperScreen active={screen === "developer"} />

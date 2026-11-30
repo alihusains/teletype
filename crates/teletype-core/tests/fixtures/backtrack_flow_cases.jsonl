@@ -1,0 +1,79 @@
+{"id": "pos_flow_example", "kind": "positive", "category": "number", "input": "Let's do coffee at 2 actually 3", "expected": "Let's do coffee at 3"}
+{"id": "pos_no_wait_number", "kind": "positive", "category": "number", "input": "Let's meet at five, no wait, six", "expected": "Let's meet at six"}
+{"id": "pos_actually_time_pm", "kind": "positive", "category": "time", "input": "The call is at 4pm, actually 5pm", "expected": "The call is at 5pm"}
+{"id": "pos_sorry_party_size", "kind": "positive", "category": "number", "input": "Book a table for four, sorry, six", "expected": "Book a table for six"}
+{"id": "pos_i_mean_name", "kind": "positive", "category": "name", "input": "Send it to Mark, I mean Sarah", "expected": "Send it to Sarah"}
+{"id": "pos_no_wait_day", "kind": "positive", "category": "day", "input": "The deadline is Friday, no wait, Thursday", "expected": "The deadline is Thursday"}
+{"id": "pos_actually_counted_noun", "kind": "positive", "category": "number", "input": "We need 20 chairs, actually 25 chairs", "expected": "We need 25 chairs"}
+{"id": "pos_no_wait_clock", "kind": "positive", "category": "time", "input": "My flight lands at 9:30, no wait, 10:15", "expected": "My flight lands at 10:15"}
+{"id": "pos_scratch_that_name_mid", "kind": "positive", "category": "name", "input": "Invite Priya, scratch that, Omar to the demo", "expected": "Invite Omar to the demo"}
+{"id": "pos_correction_thousands", "kind": "positive", "category": "number", "input": "The budget is ten thousand, correction, twelve thousand", "expected": "The budget is twelve thousand"}
+{"id": "pos_i_mean_relative_day", "kind": "positive", "category": "day", "input": "Call me tomorrow, I mean Monday", "expected": "Call me Monday"}
+{"id": "pos_actually_repeated_noun", "kind": "positive", "category": "number", "input": "The meeting is in room 4, actually room 6", "expected": "The meeting is in room 6"}
+{"id": "pos_no_wait_counted_noun", "kind": "positive", "category": "number", "input": "Order three pizzas, no wait, four pizzas", "expected": "Order four pizzas"}
+{"id": "pos_sorry_name_clause_continues", "kind": "positive", "category": "name", "input": "Tell Jenny, sorry, Jessica that the build passed", "expected": "Tell Jessica that the build passed"}
+{"id": "pos_correction_currency", "kind": "positive", "category": "number", "input": "The total came to 48 dollars, correction, 84 dollars", "expected": "The total came to 84 dollars"}
+{"id": "pos_actually_noon_midnight", "kind": "positive", "category": "time", "input": "Pick me up at noon, actually midnight", "expected": "Pick me up at midnight"}
+{"id": "pos_no_wait_version", "kind": "positive", "category": "number", "input": "Version 2.1, no wait, 2.2 is the stable one", "expected": "Version 2.2 is the stable one"}
+{"id": "pos_no_wait_day_clause_continues", "kind": "positive", "category": "day", "input": "Ship it on Tuesday, no wait, Wednesday, and tell the team", "expected": "Ship it on Wednesday, and tell the team"}
+{"id": "pos_two_corrections_numbers", "kind": "positive", "category": "multiple", "input": "Meet at 3, actually 4, in room 12, no wait, 14", "expected": "Meet at 4, in room 14"}
+{"id": "pos_two_corrections_day_time", "kind": "positive", "category": "multiple", "input": "The party is Saturday, I mean Sunday, at 7, sorry, 8", "expected": "The party is Sunday, at 8"}
+{"id": "pos_scratch_that_units", "kind": "positive", "category": "number", "input": "Send 50 units, scratch that, 60 units to Berlin", "expected": "Send 60 units to Berlin"}
+{"id": "pos_no_wait_alarm", "kind": "positive", "category": "time", "input": "Set the alarm for 6:45, no wait, 6:30", "expected": "Set the alarm for 6:30"}
+{"id": "pos_sorry_company", "kind": "positive", "category": "name", "input": "The client is Northwind, sorry, Contoso", "expected": "The client is Contoso"}
+{"id": "pos_i_mean_digits", "kind": "positive", "category": "number", "input": "My number ends in 4417, I mean 4471", "expected": "My number ends in 4471"}
+{"id": "pos_no_wait_repeated_month", "kind": "positive", "category": "date", "input": "Schedule it for March 3, no wait, March 4", "expected": "Schedule it for March 4"}
+{"id": "pos_no_wait_day_end", "kind": "positive", "category": "day", "input": "Put me down for Thursday, no wait, Friday", "expected": "Put me down for Friday"}
+{"id": "pos_no_wait_repeated_verb", "kind": "positive", "category": "name", "input": "Tell Alex, no wait, tell Jordan", "expected": "Tell Jordan"}
+{"id": "pos_actually_millions", "kind": "positive", "category": "number", "input": "We raised 2 million, actually 3 million", "expected": "We raised 3 million"}
+{"id": "pos_wait_no_number", "kind": "positive", "category": "number", "input": "It starts at 8, wait no, 9", "expected": "It starts at 9"}
+{"id": "pos_scratch_that_common_word", "kind": "positive", "category": "word", "input": "The password hint is blue, scratch that, green", "expected": "The password hint is green"}
+{"id": "pos_actually_no_comma_time", "kind": "positive", "category": "time", "input": "Grab coffee with Leo at 10 actually 11", "expected": "Grab coffee with Leo at 11"}
+{"id": "pos_actually_no_comma_day", "kind": "positive", "category": "day", "input": "Let's do lunch on Tuesday actually Wednesday", "expected": "Let's do lunch on Wednesday"}
+{"id": "pos_no_wait_no_comma_number", "kind": "positive", "category": "number", "input": "Dinner for 2 no wait 3 people", "expected": "Dinner for 3 people"}
+{"id": "pos_sorry_no_comma_name", "kind": "positive", "category": "name", "input": "Email Kevin sorry Kayla about the contract", "expected": "Email Kayla about the contract"}
+{"id": "pos_cancel_sentence_end_of_take", "kind": "positive", "category": "cancel", "input": "Lunch is at noon. Bring your laptop. Scratch that.", "expected": "Lunch is at noon."}
+{"id": "pos_cancel_strike_that_end", "kind": "positive", "category": "cancel", "input": "I'll send the deck tonight. Also cc Maria. Strike that.", "expected": "I'll send the deck tonight."}
+{"id": "pos_cancel_comma_clause_with_stop", "kind": "positive", "category": "cancel", "input": "Book the flight for Monday, and add a hotel, scratch that.", "expected": "Book the flight for Monday."}
+{"id": "pos_cancel_mid_take_forget_that", "kind": "positive", "category": "cancel", "input": "Thanks for the update. Let's push the launch. Forget that. We ship on time.", "expected": "Thanks for the update. We ship on time."}
+{"id": "pos_cancel_comma_clause_no_stop", "kind": "positive", "category": "cancel", "input": "The report is done, and I added charts, strike that", "expected": "The report is done"}
+{"id": "pos_cancel_that_sentence", "kind": "positive", "category": "cancel", "input": "Please review the PR. Merge it after lunch, cancel that.", "expected": "Please review the PR."}
+{"id": "pos_cancel_then_restate", "kind": "positive", "category": "cancel", "input": "Call the vendor today. Ask about the discount. Scratch that. Ask about delivery dates.", "expected": "Call the vendor today. Ask about delivery dates."}
+{"id": "pos_cancel_after_lead_in_oh", "kind": "positive", "category": "cancel", "input": "Remind me to buy milk. Oh and eggs, scratch that.", "expected": "Remind me to buy milk."}
+{"id": "pos_cancel_after_actually_lead_in", "kind": "positive", "category": "cancel", "input": "I'm free tonight. Let's grab dinner at 7. Actually, scratch that.", "expected": "I'm free tonight."}
+{"id": "pos_cancel_after_wait_lead_in", "kind": "positive", "category": "cancel", "input": "The invoice is ready. Send it to Acme. Wait, forget that.", "expected": "The invoice is ready."}
+{"id": "pos_cancel_question_sentence", "kind": "positive", "category": "cancel", "input": "Sounds good. Should we invite Dana? Forget that.", "expected": "Sounds good."}
+{"id": "pos_cancel_newline", "kind": "positive", "category": "cancel", "input": "Hi team,\nThe demo is ready. Send me feedback by Friday. Scratch that.\nThanks", "expected": "Hi team,\nThe demo is ready.\nThanks"}
+{"id": "neg_emphasis_enjoyed", "kind": "negative", "category": "emphasis", "input": "I actually enjoyed the movie", "expected": "I actually enjoyed the movie"}
+{"id": "neg_emphasis_tests_pass", "kind": "negative", "category": "emphasis", "input": "The tests actually pass now", "expected": "The tests actually pass now"}
+{"id": "neg_adverb_lives_in_city", "kind": "negative", "category": "adverb", "input": "She actually lives in Denver", "expected": "She actually lives in Denver"}
+{"id": "neg_adverb_with_year", "kind": "negative", "category": "adverb", "input": "We actually met in 2019", "expected": "We actually met in 2019"}
+{"id": "neg_sentence_initial_actually", "kind": "negative", "category": "adverb", "input": "Actually, I think we should wait", "expected": "Actually, I think we should wait"}
+{"id": "neg_adverb_pretty_good", "kind": "negative", "category": "adverb", "input": "It was actually pretty good", "expected": "It was actually pretty good"}
+{"id": "neg_question_actually", "kind": "negative", "category": "adverb", "input": "Is that actually true?", "expected": "Is that actually true?"}
+{"id": "neg_adverb_before_number", "kind": "negative", "category": "adverb", "input": "He is actually 6 feet tall", "expected": "He is actually 6 feet tall"}
+{"id": "neg_actually_at_take_start_number", "kind": "negative", "category": "adverb", "input": "Actually 3 people signed up", "expected": "Actually 3 people signed up"}
+{"id": "neg_i_mean_it", "kind": "negative", "category": "i_mean_emphasis", "input": "I mean it, this is the best pizza in town", "expected": "I mean it, this is the best pizza in town"}
+{"id": "neg_i_mean_opener", "kind": "negative", "category": "i_mean_emphasis", "input": "I mean, the demo went really well", "expected": "I mean, the demo went really well"}
+{"id": "neg_i_mean_intensifier", "kind": "negative", "category": "i_mean_emphasis", "input": "It was fun, I mean really fun", "expected": "It was fun, I mean really fun"}
+{"id": "neg_quoted_scratch_that", "kind": "negative", "category": "quoted", "input": "He said \"scratch that\" and walked away", "expected": "He said \"scratch that\" and walked away"}
+{"id": "neg_quoted_no_wait", "kind": "negative", "category": "quoted", "input": "She wrote \"no wait, it's Friday\" in the chat", "expected": "She wrote \"no wait, it's Friday\" in the chat"}
+{"id": "neg_quoted_never_mind", "kind": "negative", "category": "quoted", "input": "The sign read \"never mind the gap\" in big letters", "expected": "The sign read \"never mind the gap\" in big letters"}
+{"id": "neg_apology_sorry", "kind": "negative", "category": "apology", "input": "Sorry, I will be late to the meeting", "expected": "Sorry, I will be late to the meeting"}
+{"id": "neg_apology_im_sorry", "kind": "negative", "category": "apology", "input": "I'm sorry for the delay", "expected": "I'm sorry for the delay"}
+{"id": "neg_dont_forget_that", "kind": "negative", "category": "verb_phrase", "input": "Don't forget that the office closes at 5", "expected": "Don't forget that the office closes at 5"}
+{"id": "neg_never_mind_object", "kind": "negative", "category": "verb_phrase", "input": "Never mind the weather, we're going hiking", "expected": "Never mind the weather, we're going hiking"}
+{"id": "neg_rather_preference", "kind": "negative", "category": "verb_phrase", "input": "I'd rather walk than drive", "expected": "I'd rather walk than drive"}
+{"id": "neg_would_rather", "kind": "negative", "category": "verb_phrase", "input": "I would rather have tea", "expected": "I would rather have tea"}
+{"id": "neg_cancel_that_order", "kind": "negative", "category": "verb_phrase", "input": "We need to cancel that order by Friday", "expected": "We need to cancel that order by Friday"}
+{"id": "neg_please_scratch_that_item", "kind": "negative", "category": "verb_phrase", "input": "Please scratch that item off the list", "expected": "Please scratch that item off the list"}
+{"id": "neg_cancel_that_question", "kind": "negative", "category": "verb_phrase", "input": "Can you cancel that?", "expected": "Can you cancel that?"}
+{"id": "neg_dont_forget_that_stop", "kind": "negative", "category": "verb_phrase", "input": "Don't forget that.", "expected": "Don't forget that."}
+{"id": "neg_never_mind_waiting", "kind": "negative", "category": "verb_phrase", "input": "I never mind waiting for you", "expected": "I never mind waiting for you"}
+{"id": "neg_correction_noun", "kind": "negative", "category": "noun", "input": "The correction was applied yesterday", "expected": "The correction was applied yesterday"}
+{"id": "neg_never_mind_alone", "kind": "negative", "category": "whole_take", "input": "Never mind.", "expected": "Never mind."}
+{"id": "neg_cancel_whole_take", "kind": "negative", "category": "whole_take", "input": "Call Mike at noon. Scratch that.", "expected": "Call Mike at noon. Scratch that."}
+{"id": "neg_she_said_never_mind", "kind": "negative", "category": "verb_phrase", "input": "She said never mind.", "expected": "She said never mind."}
+{"id": "neg_never_mind_after_sentence_keeps_content", "kind": "negative", "category": "cancel", "input": "Hey, I was going to ask you something. Never mind. See you tomorrow.", "expected": "Hey, I was going to ask you something. Never mind. See you tomorrow."}
+{"id": "neg_never_mind_after_clause_keeps_content", "kind": "negative", "category": "cancel", "input": "Great, it works, never mind.", "expected": "Great, it works, never mind."}
+{"id": "neg_never_mind_ends_take_keeps_content", "kind": "negative", "category": "cancel", "input": "The invoice is ready. Send it to Acme. Wait, never mind.", "expected": "The invoice is ready. Send it to Acme. Wait, never mind."}

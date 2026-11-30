@@ -111,7 +111,7 @@ export function Row({
   icon,
 }: {
   label: string;
-  hint?: string;
+  hint?: ReactNode;
   children?: ReactNode;
   onClick?: () => void;
   disabled?: boolean;
@@ -176,6 +176,21 @@ export function Row({
   );
 }
 
+/**
+ * The switch's colours. The off state used to be a `--surface-2` track with a
+ * `--bg` thumb, which in dark mode is darker than the card it sits on and all
+ * but disappears. Off is now an outlined track with a solid thumb, both in
+ * `--text-tertiary`, which clears 3:1 against `--surface` and `--surface-2` in
+ * both themes (WCAG 1.4.11; checked in ui/src/test/toggleContrast.test.ts).
+ */
+export const TOGGLE_TOKENS = {
+  onTrack: "var(--accent)",
+  onThumb: "var(--bg)",
+  offTrack: "var(--surface-2)",
+  offOutline: "var(--text-tertiary)",
+  offThumb: "var(--text-tertiary)",
+} as const;
+
 export function Toggle({
   checked,
   onChange,
@@ -210,10 +225,10 @@ export function Toggle({
         flexShrink: 0,
         padding: 2,
         borderRadius: 999,
-        border: "1px solid var(--border)",
-        background: checked ? "var(--accent)" : "var(--surface-2)",
+        border: `1px solid ${checked ? TOGGLE_TOKENS.onTrack : TOGGLE_TOKENS.offOutline}`,
+        background: checked ? TOGGLE_TOKENS.onTrack : TOGGLE_TOKENS.offTrack,
         cursor: disabled ? "default" : "pointer",
-        transition: `background var(--dur-fast) var(--ease)`,
+        transition: `background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease)`,
       }}
     >
       <span
@@ -222,10 +237,10 @@ export function Toggle({
           width: 18,
           height: 18,
           borderRadius: "50%",
-          background: "var(--bg)",
-          boxShadow: "var(--shadow-1)",
+          background: checked ? TOGGLE_TOKENS.onThumb : TOGGLE_TOKENS.offThumb,
+          boxShadow: checked ? "var(--shadow-1)" : "none",
           transform: checked ? "translateX(16px)" : "translateX(0)",
-          transition: `transform var(--dur-fast) var(--ease)`,
+          transition: `transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease)`,
         }}
       />
     </button>

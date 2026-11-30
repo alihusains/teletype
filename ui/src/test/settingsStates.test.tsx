@@ -14,6 +14,8 @@ import { cleanup, render, screen, waitFor, fireEvent } from "@testing-library/re
 import { invoke } from "@tauri-apps/api/core";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import SettingsScreen from "../screens/SettingsScreen";
+import { openTab } from "./settingsTabsHarness";
+import { LearningTab } from "../screens/polish/LearningTab";
 import KeybindsScreen from "../screens/KeybindsScreen";
 import DictionaryScreen from "../screens/DictionaryScreen";
 import {
@@ -178,11 +180,11 @@ afterEach(() => {
 });
 
 describe("A-1 Settings: a failed save restores the value and shows WriteFailed", () => {
-  it("rolls back the pill position and surfaces a write error when save_settings rejects", async () => {
-    // save_settings must reject (not just return a function value), so drive a
+  it("rolls back the pill position and surfaces a write error when the patch rejects", async () => {
+    // The write must reject (not just return a function value), so drive a
     // direct invoke mock implementation for it while the reads stay static.
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "save_settings") throw new Error("disk full");
+      if (cmd === "update_settings_patch") throw new Error("disk full");
       switch (cmd) {
         case "get_settings":
           return SETTINGS;
@@ -205,6 +207,7 @@ describe("A-1 Settings: a failed save restores the value and shows WriteFailed",
     mockListenCapture();
     render(<SettingsScreen active={false} />);
     await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    openTab("System");
 
     const select = screen.getByRole("combobox", { name: /pill position/i }) as HTMLSelectElement;
     expect(select.value).toBe("topRight");
@@ -219,12 +222,16 @@ describe("A-1 Settings: a failed save restores the value and shows WriteFailed",
     expect((screen.getByRole("combobox", { name: /pill position/i }) as HTMLSelectElement).value)
       .toBe("topRight");
 
-    const saves = invokeCalls().filter((c) => c.cmd === "save_settings");
+    // One non-clobbering patch carrying only the changed key, and no
+    // whole-document save.
+    const saves = invokeCalls().filter((c) => c.cmd === "update_settings_patch");
     expect(saves).toHaveLength(1);
+    expect(saves[0].args).toEqual({ patch: { pillPosition: "bottomLeft" } });
+    expect(invokeCalls().filter((c) => c.cmd === "save_settings")).toHaveLength(0);
   });
 });
 
-describe("A-2 Settings: learn-from-edits drives the real personalization gate", () => {
+describe("A-2 Polish Learning: learn-from-edits drives the real personalization gate", () => {
   it("calls set_personalization_enabled when the toggle flips", async () => {
     mockInvokeResponses({
       get_settings: SETTINGS,
@@ -236,22 +243,18 @@ describe("A-2 Settings: learn-from-edits drives the real personalization gate", 
         learnTerminology: false,
       },
       set_personalization_enabled: null,
-      list_input_devices: [],
-      list_style_profiles: [],
-      get_app_language_overrides: {},
-      get_app_style_overrides: {},
-      get_transcripts_dir: "",
-      get_runtime_status: RUNTIME_STATUS,
+      update_settings_patch: null,
+      list_learned_terms: [],
     });
     mockListenCapture();
-    render(<SettingsScreen active={false} />);
-    await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+    // The switch moved from Settings to Polish > Learning (spec P2-4, P3-3).
+    render(<LearningTab active />);
     await waitFor(() => {
       expect(invokeCalls().some((c) => c.cmd === "get_profile")).toBe(true);
     });
 
     // The profile says learnFromEdits=false, so the toggle starts off; flip it on.
-    const toggle = screen.getByRole("switch", { name: "Learn from my edits" });
+    const toggle = await screen.findByRole("switch", { name: "Learn from my edits" });
     fireEvent.click(toggle);
 
     await waitFor(() => {

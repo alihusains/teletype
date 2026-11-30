@@ -434,13 +434,13 @@ const WIRE_TYPES: &[(&str, &str, &str, &str)] = &[
     (
         "crates/teletype-core/src/personalization/mod.rs",
         "Preference",
-        "ui/src/screens/PersonalizationScreen.tsx",
+        "ui/src/screens/polish/learning/types.ts",
         "Preference",
     ),
     (
         "crates/teletype-core/src/personalization/mod.rs",
         "UserProfile",
-        "ui/src/screens/PersonalizationScreen.tsx",
+        "ui/src/screens/polish/learning/types.ts",
         "Profile",
     ),
     (
@@ -455,11 +455,26 @@ const WIRE_TYPES: &[(&str, &str, &str, &str)] = &[
         "ui/src/screens/DictionaryScreen.tsx",
         "Word",
     ),
+    // The Style tab's wire types (Polish > Style, spec B1/C). The old
+    // StylesScreen `StyleProfile` row was retired with that screen in P3-3: no
+    // UI code declares or reads a full StyleProfile any more.
     (
-        "crates/teletype-core/src/style.rs",
-        "StyleProfile",
-        "ui/src/screens/StylesScreen.tsx",
-        "StyleProfile",
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "StyleCategoriesView",
+        "ui/src/screens/polish/style/types.ts",
+        "StyleCategoriesView",
+    ),
+    (
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "CategoryRow",
+        "ui/src/screens/polish/style/types.ts",
+        "CategoryRow",
+    ),
+    (
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "AppStyleOverride",
+        "ui/src/screens/polish/style/types.ts",
+        "AppStyleOverride",
     ),
     (
         "crates/teletype-core/src/history.rs",
@@ -1206,13 +1221,13 @@ const WIRE_TYPES_NESTED: &[(&str, &str, &str, &str)] = &[
     (
         "crates/teletype-core/src/personalization/mod.rs",
         "Preference",
-        "ui/src/screens/PersonalizationScreen.tsx",
+        "ui/src/screens/polish/learning/types.ts",
         "Preference",
     ),
     (
         "crates/teletype-core/src/personalization/mod.rs",
         "UserProfile",
-        "ui/src/screens/PersonalizationScreen.tsx",
+        "ui/src/screens/polish/learning/types.ts",
         "Profile",
     ),
     (
@@ -1227,11 +1242,26 @@ const WIRE_TYPES_NESTED: &[(&str, &str, &str, &str)] = &[
         "ui/src/screens/DictionaryScreen.tsx",
         "DictionaryWord",
     ),
+    // The Style tab's wire types (Polish > Style, spec B1/C). The old
+    // StylesScreen `StyleProfile` row was retired with that screen in P3-3: no
+    // UI code declares or reads a full StyleProfile any more.
     (
-        "crates/teletype-core/src/style.rs",
-        "StyleProfile",
-        "ui/src/screens/StylesScreen.tsx",
-        "StyleProfile",
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "StyleCategoriesView",
+        "ui/src/screens/polish/style/types.ts",
+        "StyleCategoriesView",
+    ),
+    (
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "CategoryRow",
+        "ui/src/screens/polish/style/types.ts",
+        "CategoryRow",
+    ),
+    (
+        "crates/teletype-desktop/src/commands/style_categories.rs",
+        "AppStyleOverride",
+        "ui/src/screens/polish/style/types.ts",
+        "AppStyleOverride",
     ),
     (
         "crates/teletype-desktop/src/commands/history.rs",
@@ -1440,9 +1470,10 @@ fn contract_10_nested_ipc_shapes_match() {
         checked >= 5,
         "only {checked} wire structs with container fields were checked; parser regressed"
     );
-    // A pre-existing defect in an out-of-scope file (PersonalizationScreen
-    // declares `learnedFrom?` while the wire sends `learnedFrom: string |
-    // null`) is listed so this test stays a ratchet for my changes.
+    // A pre-existing defect (the Learning tab's `Preference` type,
+    // ui/src/screens/polish/learning/types.ts, declares `learnedFrom?` while
+    // the wire sends `learnedFrom: string | null`) is listed so this test
+    // stays a ratchet.
     const KNOWN: &[&str] = &["Preference.learned_from", "Preference.learned_to"];
     let fresh: Vec<&String> = problems
         .iter()

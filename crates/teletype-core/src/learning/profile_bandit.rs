@@ -341,10 +341,15 @@ pub fn scope_key_for_app(app_key: &str) -> String {
     if key.contains("slack") || key.contains("teams") || key.contains("discord") {
         return "chat".to_string();
     }
-    if key.contains("chatgpt") || key.contains("claude") || key.contains("cursor") {
+    if key.contains("chatgpt") || key.contains("claude") {
         return "aichat".to_string();
     }
-    if key.contains("code") || key.contains("terminal") {
+    // Cursor and Copilot-in-editor are code editors (finding F11).
+    if key.contains("code")
+        || key.contains("terminal")
+        || key.contains("cursor")
+        || key.contains("copilot")
+    {
         return "ide".to_string();
     }
     if key.contains("word") || key.contains("notes") || key.contains("document") {

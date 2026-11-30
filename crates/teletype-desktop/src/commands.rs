@@ -133,26 +133,33 @@ fn read_api_key(base_url: &str) -> Option<String> {
 
 pub mod autotext;
 pub mod calibration;
+pub mod cleanup;
 pub mod crash;
 pub mod dictionary;
+pub mod hidden_settings;
 pub mod history;
 pub mod models;
 pub mod personalization;
 pub mod polish_feedback;
 pub mod scratchpad;
 pub mod settings;
+pub mod settings_registry;
+pub mod style_categories;
 pub mod system;
 pub mod transforms;
 
 pub use autotext::*;
 pub use calibration::*;
+pub use cleanup::*;
 pub use dictionary::*;
+pub use hidden_settings::*;
 pub use history::*;
 pub use models::*;
 pub use personalization::*;
 pub use polish_feedback::*;
 pub use scratchpad::*;
 pub use settings::*;
+pub use style_categories::*;
 pub use system::*;
 pub use transforms::*;
 
@@ -891,8 +898,16 @@ pub struct Settings {
 /// saving the whole `Settings` document: a caller that read a stale snapshot
 /// can change one field without reverting every other field another save
 /// changed in the meantime (the lost-update bug, B8).
+///
+/// Carries every persisted `Settings` field (guarded by
+/// `settings_registry::tests::every_settings_field_has_a_patch_counterpart`)
+/// and rejects unknown keys, so a misspelt or missing key is an error instead
+/// of a save that silently did nothing (B4). The `Option<Option<_>>` fields
+/// (`polish_prompt_override`, `pending_notice`, `crash_notice`) are
+/// tri-state via [`double_option`]: an absent key leaves the value, JSON
+/// `null` clears it to `None`, and a string sets it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub hotkey: Option<String>,
     pub recording_mode: Option<RecordingModeSetting>,
@@ -952,11 +967,54 @@ pub struct SettingsPatch {
     pub polish_rules: Option<std::collections::BTreeMap<String, bool>>,
     pub list_style: Option<ListStyleSetting>,
     pub polish_custom_instructions: Option<Vec<PolishInstruction>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub polish_prompt_override: Option<Option<String>>,
     pub date_format: Option<String>,
     pub quick_add_hotkey: Option<String>,
     pub show_language_coach: Option<bool>,
+    pub command_hotkey: Option<String>,
+    pub paste_last_hotkey: Option<String>,
+    pub command_wake_phrase: Option<bool>,
+    pub noise_reduction_enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_notice: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crash_notice: Option<Option<String>>,
+    pub polish_whole_text_at_end: Option<bool>,
+    pub polish_skip_when_clean: Option<bool>,
+    pub instant_start: Option<String>,
+    pub prefer_builtin_mic_with_bt: Option<bool>,
+    pub audio_conditioning: Option<bool>,
+    pub learn_from_edits: Option<bool>,
     pub learn_undo_secs: Option<u64>,
+    pub learn_names_from_screen: Option<bool>,
+    pub keep_audio_for_self_tests: Option<bool>,
+    pub duck_other_audio: Option<bool>,
+    pub duck_level: Option<f32>,
+    pub pause_media_while_dictating: Option<bool>,
+}
+
+/// Deserializes a present `Option<Option<T>>` field so JSON `null` becomes
+/// `Some(None)` ("clear") instead of `None` ("leave"). Serde only calls this
+/// when the key is present; an absent key falls back to `default` (`None`).
+fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 impl SettingsPatch {
@@ -1035,7 +1093,24 @@ impl SettingsPatch {
         apply!(date_format);
         apply!(quick_add_hotkey);
         apply!(show_language_coach);
+        apply!(command_hotkey);
+        apply!(paste_last_hotkey);
+        apply!(command_wake_phrase);
+        apply!(noise_reduction_enabled);
+        apply!(pending_notice);
+        apply!(crash_notice);
+        apply!(polish_whole_text_at_end);
+        apply!(polish_skip_when_clean);
+        apply!(instant_start);
+        apply!(prefer_builtin_mic_with_bt);
+        apply!(audio_conditioning);
+        apply!(learn_from_edits);
         apply!(learn_undo_secs);
+        apply!(learn_names_from_screen);
+        apply!(keep_audio_for_self_tests);
+        apply!(duck_other_audio);
+        apply!(duck_level);
+        apply!(pause_media_while_dictating);
         changed
     }
 }
@@ -1082,8 +1157,8 @@ fn default_polish_max_change_percent() -> u8 {
 /// instead of waiting for the user to discover the Style tab. An empty string
 /// is the user's own "no style", and a saved settings file always carries the
 /// key, so this only ever reaches a fresh install. It is inert on the shipped
-/// default model, which takes its style from its own weights; `capability` on
-/// `style_resolution` is what tells the Style tab that.
+/// default model, which takes its style from its own weights
+/// (`teletype_core::style::model_style` reports that per model).
 fn default_active_style_profile() -> String {
     "style-concise".into()
 }

@@ -1,0 +1,12 @@
+{"id": "g05-001", "input": "the deploy went out this morning", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-002", "input": "we shipped the release", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-003", "input": "the client approved the contract", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-004", "input": "the incident is resolved", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-005", "input": "we are on track for the friday release", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-006", "input": "the new dashboard looks great", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-007", "input": "the beta is open to everyone", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-008", "input": "the customer renewal came through", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-009", "input": "the p95 latency dropped to four hundred milliseconds", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-010", "input": "the migration finished early", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-011", "input": "the security patch is live", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
+{"id": "g05-012", "input": "the team hit the milestone", "expected_properties": {"has_exclamation_mark": true, "no_words_added": true}, "notes": "excited adds an exclamation mark, no new words"}
