@@ -91,20 +91,53 @@ fn bundles_match(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Whether a multi-line dictation into a terminal must be refused.
+/// The text to type into the target app, made safe for a terminal.
 ///
-/// A newline in a terminal submits the line: pasting "deploy this\nrm -rf /"
-/// runs two commands. The reference refuses terminal payloads containing a
-/// newline for exactly this reason. Single-line text is unaffected, and
-/// nothing outside a terminal is affected. Refused text stays in history (and
-/// on the clipboard when retention applies), so nothing is lost; the user
-/// pastes it deliberately if that is what they meant.
+/// A line break typed into a terminal submits the line: pasting
+/// "deploy this\nrm -rf /" runs two commands, and even a trailing newline
+/// submits the text as a command. So a line break must never reach a
+/// terminal. Refusing the whole take used to enforce that, but it dropped the
+/// user's words whenever polish (or the model's habit of ending on a newline)
+/// added structure the user never dictated. Flattening keeps both promises:
+/// every word is delivered, and no line break is ever typed.
 ///
-/// Pure, so the boundary is pinnable: any newline anywhere refuses, including
-/// a trailing one (a trailing newline submits an empty command after the
-/// text, which still submits).
-pub fn refuse_newline_in_terminal(app_type: crate::context::AppType, text: &str) -> bool {
-    matches!(app_type, crate::context::AppType::Terminal) && text.contains('\n')
+/// For [`AppType::Terminal`](crate::context::AppType::Terminal), every line
+/// break (`\n`, `\r\n`, `\r`, U+2028, U+2029, plus the other Unicode
+/// mandatory breaks U+000B, U+000C and U+0085) and the whitespace around it
+/// becomes one space, and the result is trimmed. Nothing else is collapsed:
+/// runs of spaces inside a line are kept as dictated. Text without a line
+/// break is returned unchanged (borrowed), so single-line terminal dictation
+/// is byte-identical to before. Every other app gets the text unchanged,
+/// newlines included.
+///
+/// Total and pure. Guarantee: for a terminal, the result never contains a
+/// line-break character. Text made only of line breaks and whitespace
+/// flattens to the empty string.
+pub fn terminal_safe_text(
+    app_type: crate::context::AppType,
+    text: &str,
+) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !matches!(app_type, crate::context::AppType::Terminal) || !text.contains(is_line_break) {
+        return Cow::Borrowed(text);
+    }
+    // `\r\n` splits into "" between the two characters, which the empty-piece
+    // filter drops, so CRLF counts as one break like every other.
+    let pieces: Vec<&str> = text
+        .split(is_line_break)
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    Cow::Owned(pieces.join(" "))
+}
+
+/// A character that ends a line: the Unicode mandatory breaks (UAX #14 BK,
+/// CR, LF, NL). Any of them typed into a terminal can submit the line.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// Delivery cascade (P8.1 / P8.3).
@@ -1054,33 +1087,140 @@ mod tests {
         );
     }
 
+    // -- terminal_safe_text ------------------------------------------------
+
+    const LINE_BREAKS: [char; 7] = [
+        '\n', '\r', '\u{2028}', '\u{2029}', '\u{000B}', '\u{000C}', '\u{0085}',
+    ];
+
+    fn term(text: &str) -> String {
+        terminal_safe_text(crate::context::AppType::Terminal, text).into_owned()
+    }
+
     #[test]
-    fn multiline_text_into_a_terminal_refuses() {
+    fn terminal_trailing_newline_is_dropped() {
+        assert_eq!(term("deploy this\n"), "deploy this");
+        assert_eq!(term("deploy this\n\n"), "deploy this");
+    }
+
+    #[test]
+    fn terminal_command_injection_shape_becomes_one_line() {
+        // The original safety case: two commands must never be submitted.
+        assert_eq!(term("deploy this\nrm -rf /"), "deploy this rm -rf /");
+    }
+
+    #[test]
+    fn terminal_paragraph_break_becomes_one_space() {
+        assert_eq!(
+            term("First paragraph.\n\nSecond paragraph."),
+            "First paragraph. Second paragraph."
+        );
+        // Whitespace around the break is absorbed into the single space.
+        assert_eq!(term("one  \n \t\n  two"), "one two");
+    }
+
+    #[test]
+    fn terminal_bullet_list_flattens_in_order() {
+        assert_eq!(term("- a\n- b"), "- a - b");
+        assert_eq!(
+            term("Intro:\n- first\n- second\n"),
+            "Intro: - first - second"
+        );
+    }
+
+    #[test]
+    fn terminal_crlf_and_lone_cr_and_unicode_separators() {
+        assert_eq!(term("one\r\ntwo"), "one two");
+        assert_eq!(term("one\rtwo"), "one two");
+        assert_eq!(term("one\u{2028}two\u{2029}three"), "one two three");
+        assert_eq!(
+            term("one\u{000B}two\u{000C}three\u{0085}four"),
+            "one two three four"
+        );
+    }
+
+    #[test]
+    fn terminal_only_line_breaks_flatten_to_empty() {
+        assert_eq!(term("\n"), "");
+        assert_eq!(term("\r\n \n\t\u{2029}"), "");
+        assert_eq!(term(""), "");
+    }
+
+    #[test]
+    fn terminal_inner_spacing_and_unicode_are_kept() {
+        // Collapse nothing but line breaks: double spaces inside a line stay.
+        assert_eq!(term("git  commit -m \"x\""), "git  commit -m \"x\"");
+        assert_eq!(term("café über 東京\nnaïve"), "café über 東京 naïve");
+    }
+
+    #[test]
+    fn terminal_single_line_text_is_borrowed_unchanged() {
+        use std::borrow::Cow;
+        let text = "  leading and trailing spaces kept when there is no break ";
+        assert!(matches!(
+            terminal_safe_text(crate::context::AppType::Terminal, text),
+            Cow::Borrowed(t) if t == text
+        ));
+    }
+
+    #[test]
+    fn non_terminal_apps_get_the_text_unchanged() {
         use crate::context::AppType;
-        assert!(refuse_newline_in_terminal(
-            AppType::Terminal,
-            "deploy this\nrm -rf /"
-        ));
-        // A trailing newline still submits (an empty command after the text).
-        assert!(refuse_newline_in_terminal(
-            AppType::Terminal,
-            "deploy this\n"
-        ));
-        // Single-line terminal dictation is the normal case and proceeds.
-        assert!(!refuse_newline_in_terminal(
-            AppType::Terminal,
-            "deploy this"
-        ));
-        // Multi-line anywhere else (an editor, a chat box) is fine.
-        assert!(!refuse_newline_in_terminal(
+        use std::borrow::Cow;
+        let text = "line one\nline two\r\n- a\n";
+        for app in [
+            AppType::Email,
+            AppType::Chat,
+            AppType::Social,
+            AppType::Coding,
             AppType::Document,
-            "line one\nline two"
-        ));
-        assert!(!refuse_newline_in_terminal(
+            AppType::Browser,
             AppType::Unknown,
-            "line one\nline two"
-        ));
-        assert!(!refuse_newline_in_terminal(AppType::Terminal, ""));
+        ] {
+            assert!(
+                matches!(terminal_safe_text(app, text), Cow::Borrowed(t) if t == text),
+                "{app:?} must keep its newlines"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_result_never_contains_a_line_break_and_keeps_every_word() {
+        // Deterministic property sweep: every combination of a few words
+        // with every break kind and surrounding whitespace.
+        let words = ["deploy", "this", "rm", "-rf", "/", "東京"];
+        let glue = ["", " ", "\t", "  "];
+        let mut checked = 0;
+        for (i, br) in LINE_BREAKS.iter().enumerate() {
+            for g in glue {
+                for n in 0..words.len() {
+                    let mut text = String::new();
+                    for (k, w) in words.iter().take(n + 1).enumerate() {
+                        text.push_str(w);
+                        let b = LINE_BREAKS[(i + k) % LINE_BREAKS.len()];
+                        text.push_str(g);
+                        text.push(if k % 2 == 0 { *br } else { b });
+                        if k % 3 == 0 {
+                            text.push_str("\r\n");
+                        }
+                        text.push_str(g);
+                    }
+                    let out = term(&text);
+                    assert!(
+                        !out.contains(LINE_BREAKS),
+                        "line break survived in {out:?} from {text:?}"
+                    );
+                    assert_eq!(
+                        out.split_whitespace().collect::<Vec<_>>(),
+                        text.split_whitespace().collect::<Vec<_>>(),
+                        "words changed for {text:?}"
+                    );
+                    assert_eq!(out, out.trim(), "untrimmed {out:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100);
     }
 
     // -- P8.1 cascade -----------------------------------------------------

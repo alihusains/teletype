@@ -1436,8 +1436,15 @@ pub fn ensure_local_provider(app: &AppHandle) {
             crate::LogLevel::Error,
             format!("LLM first-use load failed for '{model_id}': {e}"),
         );
+        // Kept so the readiness panel and the post-take card can say the
+        // model could not start, instead of "no reason reported".
+        set_llm_load_error(&state, Some((model_id.clone(), e.to_string())));
+        // Clear the loading flag first, or the panel would read "Starting".
+        drop(_clear_loading);
+        emit_runtime_status(app, &state);
         return;
     }
+    set_llm_load_error(&state, None);
     // BUG-015: check-and-install atomically under the inference lock. The
     // warm-up above can take up to 120 s, during which the user may have
     // selected a remote provider (select_openai_provider / select_model),
@@ -2548,6 +2555,71 @@ pub(crate) fn emit_runtime_status(app: &tauri::AppHandle, state: &AppState) {
     let _ = app.emit("runtime-status", status);
 }
 
+/// State and detail for a selected local model that is not running yet.
+///
+/// Truthful about what the first dictation will do: a downloaded model only
+/// starts; a model that is not downloaded must be downloaded in Models
+/// first (nothing downloads it on a dictation). When the last start attempt
+/// failed, that failure is the state, so the readiness panel and the pill
+/// agree.
+fn local_llm_idle_detail(
+    model: &str,
+    downloaded: bool,
+    load_error: Option<&str>,
+) -> (&'static str, String) {
+    if let Some(err) = load_error {
+        return ("error", polish_start_failure_message(err));
+    }
+    if downloaded {
+        ("ready", format!("{model} starts on your first dictation."))
+    } else {
+        (
+            "ready",
+            format!("{model} is not downloaded yet. Download it in Models to clean up your text."),
+        )
+    }
+}
+
+/// The last first-use start failure of `model_id`, if its most recent start
+/// attempt failed. Keyed by model so a failure never describes a model the
+/// user has since switched away from.
+pub(crate) fn llm_load_error_for(state: &AppState, model_id: &str) -> Option<String> {
+    state
+        .llm_load_error
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .filter(|(model, _)| model == model_id)
+        .map(|(_, err)| err.clone())
+}
+
+fn set_llm_load_error(state: &AppState, value: Option<(String, String)>) {
+    *state
+        .llm_load_error
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
+}
+
+/// The user-facing sentence for a local polish model that failed to start.
+///
+/// The missing `llama-server` binary is the common case (a dev build or a
+/// damaged install) and its raw error names a build script the user cannot
+/// act on, so it gets a plain sentence. Any other failure keeps its first
+/// sentence, capped so it fits the pill.
+pub(crate) fn polish_start_failure_message(err: &str) -> String {
+    const MAX_DETAIL_CHARS: usize = 120;
+    if err.contains("llama-server binary not found") {
+        return "Polish model could not start: llama-server was not found. Open Models.".into();
+    }
+    let first = err.trim().split(". ").next().unwrap_or("").trim();
+    let first = first.trim_end_matches('.');
+    let detail: String = first.chars().take(MAX_DETAIL_CHARS).collect();
+    if detail.is_empty() {
+        return "Polish model could not start. Open Models.".into();
+    }
+    format!("Polish model could not start: {detail}. Open Models.")
+}
+
 pub(crate) fn llm_runtime(state: &AppState, settings: &Settings) -> ComponentRuntime {
     let engine = state
         .inference
@@ -2622,14 +2694,19 @@ pub(crate) fn llm_runtime(state: &AppState, settings: &Settings) -> ComponentRun
             false,
         );
     }
+    let downloaded = teletype_inference::catalog::find(&settings.selected_llm_model)
+        .is_some_and(|entry| entry.is_downloaded(&state.models_dir));
+    let load_error = llm_load_error_for(state, &settings.selected_llm_model);
+    let (status, detail) = local_llm_idle_detail(
+        &settings.selected_llm_model,
+        downloaded,
+        load_error.as_deref(),
+    );
     ComponentRuntime::new(
-        "ready",
+        status,
         "Local transform",
         &settings.selected_llm_model,
-        format!(
-            "{} downloads on your first dictation and cleans up your text.",
-            settings.selected_llm_model
-        ),
+        detail,
         false,
     )
 }
@@ -3030,6 +3107,41 @@ pub async fn transcribe_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_local_model_that_is_downloaded_only_starts() {
+        let (state, detail) = local_llm_idle_detail("qwen3.5-2b", true, None);
+        assert_eq!(state, "ready");
+        assert_eq!(detail, "qwen3.5-2b starts on your first dictation.");
+        assert!(!detail.contains("download"), "{detail}");
+    }
+
+    #[test]
+    fn idle_local_model_that_is_not_downloaded_says_so() {
+        let (state, detail) = local_llm_idle_detail("qwen3.5-2b", false, None);
+        assert_eq!(state, "ready");
+        assert_eq!(
+            detail,
+            "qwen3.5-2b is not downloaded yet. Download it in Models to clean up your text."
+        );
+    }
+
+    #[test]
+    fn idle_local_model_whose_start_failed_reports_the_failure() {
+        let (state, detail) = local_llm_idle_detail(
+            "qwen3.5-2b",
+            true,
+            Some(
+                "llama-server binary not found. Set TELETYPE_LLAMA_SERVER or run \
+                 scripts/build-llama-server.sh",
+            ),
+        );
+        assert_eq!(state, "error");
+        assert_eq!(
+            detail,
+            "Polish model could not start: llama-server was not found. Open Models."
+        );
+    }
 
     #[test]
     fn rewrite_validation_rejects_empty_and_oversized_text() {

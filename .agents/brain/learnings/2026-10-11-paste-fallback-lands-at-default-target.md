@@ -114,7 +114,9 @@ Re-opened. The P8.1 core cascade (`delivery.rs::deliver`) replaced the direct
 path this fix guarded, and the guard did not come with it:
 
 - `dictation.rs::delivery_refusal` (line ~5900) checks only same app/window
-  (`gate_passed`) and `refuse_newline_in_terminal`. It no longer takes or
+  (`gate_passed`). The terminal newline refusal was replaced on 2026-11-30 by
+  `delivery::terminal_safe_text`, which flattens line breaks to spaces for
+  terminal targets so a take is never dropped. It no longer takes or
   checks a `field_readable` outcome.
 - `field_readable` is produced by `ax_text.rs::insert_detailed` but is not read
   anywhere in the desktop delivery path (`grep field_readable` hits only

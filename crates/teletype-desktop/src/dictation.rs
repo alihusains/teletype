@@ -1540,6 +1540,36 @@ struct PolishDiffCard<'a> {
     card: u64,
 }
 
+/// The reason the post-insertion card gives for a take.
+///
+/// The profile's own reason (a model downgrade, a per-app Off) wins, as
+/// before. Without one, a skipped polish names its skip reason instead of
+/// leaving the card to say "no reason reported". "No model loaded" is made
+/// specific: when the local model failed to start (`load_error`, the last
+/// first-use load failure) the card says so and points at Models.
+fn polish_card_reason(
+    profile_reason: &str,
+    skipped: Option<&str>,
+    load_error: Option<&str>,
+) -> Option<String> {
+    if !profile_reason.is_empty() {
+        return Some(profile_reason.to_string());
+    }
+    let skipped = skipped.map(str::trim).filter(|s| !s.is_empty())?;
+    // Both spellings the pipeline records: the engine's `SkipReason`
+    // display and the worker's own no-provider mark.
+    let no_model = skipped.eq_ignore_ascii_case("no model loaded")
+        || skipped.eq_ignore_ascii_case("no LLM model loaded")
+        || skipped.eq_ignore_ascii_case("model load failed");
+    if !no_model {
+        return Some(skipped.to_string());
+    }
+    Some(match load_error {
+        Some(err) => crate::commands::models::polish_start_failure_message(err),
+        None => "No polish model is loaded.".to_string(),
+    })
+}
+
 /// A card is warranted only when polish ran and actually changed words.
 ///
 /// Filler removal and AutoText also alter the text, but neither is polish, so
@@ -1915,35 +1945,27 @@ fn gate_passed(
 
 /// Why the text must not be injected, if anything.
 ///
-/// Two independent refusals share the abort path (no tiers, history keeps the
-/// text, user is told). The window switch comes first: it is about *where*.
-/// The terminal newline is about *what*: a newline in a terminal submits the
-/// line, so multi-line dictation there would run commands.
+/// Only *where* can refuse: the user provably switched away from the window
+/// they dictated into (no tiers, history keeps the text, user is told).
+/// *What* never refuses here. A line break typed into a terminal would submit
+/// the line, so the caller flattens terminal text to one line with
+/// [`teletype_core::delivery::terminal_safe_text`] before delivery instead of
+/// dropping the user's words.
 fn delivery_refusal(
     record_target: &Option<RecordTarget>,
     platform: &dyn teletype_core::platform::Platform,
-    app_type: teletype_core::context::AppType,
-    text: &str,
 ) -> Option<String> {
-    if !gate_passed(record_target, platform) {
-        let where_to = record_target
-            .as_ref()
-            .map(|r| r.app_name.as_str())
-            .unwrap_or("the app");
-        return Some(format!(
-            "Not pasted: {where_to} is no longer in front. \
-             The text is kept in History."
-        ));
+    if gate_passed(record_target, platform) {
+        return None;
     }
-    if teletype_core::delivery::refuse_newline_in_terminal(app_type, text) {
-        return Some(
-            "Not pasted: a newline in a terminal submits the line, so \
-             multi-line dictation is never typed there. The text is kept \
-             in History; paste it yourself if that is what you meant."
-                .to_string(),
-        );
-    }
-    None
+    let where_to = record_target
+        .as_ref()
+        .map(|r| r.app_name.as_str())
+        .unwrap_or("the app");
+    Some(format!(
+        "Not pasted: {where_to} is no longer in front. \
+         The text is kept in History."
+    ))
 }
 
 /// Plays the configured dictation cue, if the user left it on.
@@ -3005,6 +3027,13 @@ mod tests;
 
 #[cfg(test)]
 mod p1_8_tests;
+
+// ---------------------------------------------------------------------------
+// Terminal delivery: flatten, never refuse; streaming takes keep every word.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod terminal_delivery_tests;
 
 // ---------------------------------------------------------------------------
 // P1.9: delta streaming — IPC bytes for an N-token take are O(N).

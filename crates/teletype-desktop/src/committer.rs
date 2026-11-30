@@ -81,12 +81,33 @@ fn shift_words(transcript: &mut Transcript, start_ms: u32) {
 /// For overlapped segments (produced by the [`Segmenter`](crate::...::segmenter::Segmenter)),
 /// words from `next` whose `start_ms` is less than `prev`'s last word
 /// `end_ms` are dropped, since they overlap the previous segment's tail.
+///
+/// When either side has no word timings (Whisper, Parakeet and parakeet.cpp
+/// report none, yet they stream), the overlap cannot be measured, so both
+/// texts are kept in order. A word repeated at a forced-cut boundary is a
+/// far smaller harm than dropping a whole segment, which is what returning
+/// one side used to do.
 pub fn merge_transcripts(prev: &Transcript, next: Transcript) -> Transcript {
-    if prev.words.is_empty() {
-        return next;
-    }
-    if next.words.is_empty() {
-        return prev.clone();
+    if prev.words.is_empty() || next.words.is_empty() {
+        let text = [prev.text.trim(), next.text.trim()]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // An empty side contributes nothing, its confidence included.
+        let confidence = if next.text.trim().is_empty() {
+            prev.confidence
+        } else {
+            next.confidence
+        };
+        let mut words = prev.words.clone();
+        words.extend(next.words);
+        return Transcript {
+            text,
+            words,
+            confidence,
+            language: next.language.or_else(|| prev.language.clone()),
+        };
     }
 
     let last_word_end = prev.words.last().map(|w| w.end_ms).unwrap_or(0);
@@ -112,6 +133,19 @@ pub fn merge_transcripts(prev: &Transcript, next: Transcript) -> Transcript {
         confidence: next.confidence,
         language: next.language.clone(),
     }
+}
+
+/// Fold a take's transcripts (committed segments in order, then the tail)
+/// into one, left to right through [`merge_transcripts`]. `None` when there
+/// is nothing to fold. This is the release path's whole-take text for a
+/// streaming take.
+pub fn fold_transcripts(transcripts: Vec<Transcript>) -> Option<Transcript> {
+    transcripts.into_iter().fold(None, |acc, t| {
+        Some(match acc {
+            Some(prev) => merge_transcripts(&prev, t),
+            None => t,
+        })
+    })
 }
 
 /// A polish function: takes one committed segment's raw text and returns
@@ -1943,6 +1977,58 @@ mod tests {
             vec!["len4800", "len1600", "len1600", "len800"],
             "every submitted segment must survive the tail queue-jump, in order"
         );
+    }
+
+    /// Whisper, Parakeet and parakeet.cpp report no word timings (the
+    /// default `transcribe_detailed`), yet they are streaming providers.
+    /// The release fold must keep every segment's text for them: before the
+    /// fix, a word-less transcript made `merge_transcripts` return only one
+    /// side, so a long take kept just its tail.
+    #[test]
+    fn fold_keeps_every_segment_when_the_engine_reports_no_word_timings() {
+        let committer = Committer::new(Box::new(LenMock));
+        committer.submit_segment(vec![0.1; 4800], "en".to_string(), 0);
+        committer.submit_segment(vec![0.1; 1600], "en".to_string(), 3000);
+        let out = committer
+            .finish(vec![0.1; 800], "en".to_string(), 4000)
+            .expect("finish")
+            .transcripts;
+        assert!(
+            out.iter().all(|t| t.words.is_empty()),
+            "mock has no timings"
+        );
+        let folded = fold_transcripts(out).expect("fold");
+        assert_eq!(folded.text, "len4800 len1600 len800");
+    }
+
+    #[test]
+    fn merge_keeps_both_texts_when_either_side_has_no_timings() {
+        let timed = Transcript {
+            text: "hello world".to_string(),
+            words: vec![Word {
+                text: "hello".to_string(),
+                start_ms: 0,
+                end_ms: 500,
+                conf: 0.9,
+            }],
+            confidence: 0.9,
+            language: None,
+        };
+        let untimed = Transcript {
+            text: "  goodbye now ".to_string(),
+            words: vec![],
+            confidence: 1.0,
+            language: None,
+        };
+        assert_eq!(
+            merge_transcripts(&timed, untimed.clone()).text,
+            "hello world goodbye now"
+        );
+        assert_eq!(
+            merge_transcripts(&untimed, timed.clone()).text,
+            "goodbye now hello world"
+        );
+        assert_eq!(fold_transcripts(Vec::new()).map(|t| t.text), None);
     }
 
     /// A provider that only transcribes audio of at least `min_samples`

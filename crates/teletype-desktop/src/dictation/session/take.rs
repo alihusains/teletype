@@ -1631,18 +1631,9 @@ impl Session {
                             // (the segmenter's 0.4 s forced-cut overlap is
                             // included in the FOLLOWING audio, so the later
                             // segment's overlapping words are dropped).
-                            let mut acc: Option<teletype_speech::Transcript> = None;
                             let outcome = match committed_result {
                                 Ok(result) => {
-                                    for t in result.transcripts {
-                                        acc = Some(match acc {
-                                            Some(prev) => {
-                                                crate::committer::merge_transcripts(&prev, t)
-                                            }
-                                            None => t,
-                                        });
-                                    }
-                                    match acc {
+                                    match crate::committer::fold_transcripts(result.transcripts) {
                                         Some(t) => Ok((t.text, Some(t.words))),
                                         None => Err(NO_SPEECH_SENTINEL.to_string()),
                                     }

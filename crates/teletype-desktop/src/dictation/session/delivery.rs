@@ -192,12 +192,7 @@ impl Session {
             }
         } else if let Some(msg) = match e2e_forced {
             Some(_) => None, // P9.6: the forced mode owns the cascade
-            None => delivery_refusal(
-                &payload.record_target,
-                platform,
-                payload.context.application_type,
-                &payload.final_text,
-            ),
+            None => delivery_refusal(&payload.record_target, platform),
         } {
             // Refused delivery: no Tier 1, no Tier 2. The text is already in
             // history and the transcript file, and the clipboard was never
@@ -245,6 +240,21 @@ impl Session {
             // recorded on the trace below.
             refused = Some(format!("delivery refused: {msg}"));
         } else {
+            // A line break typed into a terminal submits the line, so a
+            // terminal gets the take as one line: every word, no break.
+            // This flattened text is what is typed, verified, kept for
+            // Paste-Last and watched for edits. History and the transcript
+            // file keep the original (the worker wrote them already).
+            let app_type = payload.context.application_type;
+            let deliver_text =
+                teletype_core::delivery::terminal_safe_text(app_type, &payload.final_text)
+                    .into_owned();
+            if deliver_text != payload.final_text {
+                crate::log_entry(
+                    crate::LogLevel::Info,
+                    "delivery: terminal target, line breaks flattened to spaces",
+                );
+            }
             // P7.2: capture the paste anchor BEFORE the insertion. The
             // surroundings read is the pre-insertion caret context, which is
             // exactly what `PasteAnchor` wants (≤ 40 chars each side of the
@@ -254,7 +264,7 @@ impl Session {
             let anchor = crate::edit_watch::build_anchor(
                 surroundings.as_ref().map(|(b, _)| b.as_str()),
                 surroundings.as_ref().map(|(_, a)| a.as_str()),
-                &payload.final_text,
+                &deliver_text,
             );
             // Smart insertion, resolved once for both delivery tiers: the
             // direct write and the clipboard paste must land the same
@@ -279,7 +289,7 @@ impl Session {
                             before: &before,
                             after: "",
                         },
-                        &payload.final_text,
+                        &deliver_text,
                     );
                     let cjk_gap = crate::commands::should_add_space(&before)
                         && !merged.starts_with(char::is_whitespace);
@@ -301,23 +311,24 @@ impl Session {
                                     before: &before,
                                     after: &after,
                                 },
-                                &payload.final_text,
+                                &deliver_text,
                             );
-                            if merged != payload.final_text {
-                                tracing::debug!(
-                                    "smart insertion: {} -> {}",
-                                    payload.final_text,
-                                    merged
-                                );
+                            if merged != deliver_text {
+                                tracing::debug!("smart insertion: {} -> {}", deliver_text, merged);
                             }
                             merged
                         }
-                        None => payload.final_text.clone(),
+                        None => deliver_text.clone(),
                     }
                 }
             } else {
-                payload.final_text.clone()
+                deliver_text.clone()
             };
+            // Smart insertion only adjusts spacing and case today, but the
+            // terminal rule must not depend on that: re-apply it (a no-op on
+            // text without a line break) so nothing it adds can submit a line.
+            let final_text =
+                teletype_core::delivery::terminal_safe_text(app_type, &final_text).into_owned();
             // P8.1: route through the core delivery cascade. The cascade
             // handles the full sequence: clipboard paste + verify, typed
             // fallback, set-value fallback, and the held-for-paste-last
@@ -498,12 +509,24 @@ impl Session {
             // never received.
             if !delivery_held && delivery_refused.is_none() {
                 let original = self.original_after_filler_removal(&payload);
+                // "No model loaded" is specific when the local model failed
+                // to start; the card names that instead of no reason.
+                let load_error = self.state().and_then(|state| {
+                    crate::commands::models::llm_load_error_for(
+                        &state,
+                        &state.settings().selected_llm_model,
+                    )
+                });
+                let card_reason = polish_card_reason(
+                    &payload.polish_profile_reason,
+                    payload.trace_marks.polish_skipped_reason.as_deref(),
+                    load_error.as_deref(),
+                );
                 self.pending_polish_diff = polish_diff(
                     &payload.raw_text,
                     &payload.final_text,
                     &payload.trace_marks,
-                    (!payload.polish_profile_reason.is_empty())
-                        .then_some(payload.polish_profile_reason.as_str()),
+                    card_reason.as_deref(),
                     Some(payload.polish_profile.key()),
                     payload.polish_ran,
                     payload.polish_model.clone(),
@@ -520,7 +543,7 @@ impl Session {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(final_text.clone());
             }
-            // The delivery-refused path (gate, terminal newline) already
+            // The delivery-refused path (window switch) already
             // handled its own toast above. The cascade-level refusal and
             // hold also set `refused` so the trace gets the reason.
             if let Some(reason) = &delivery_refused {

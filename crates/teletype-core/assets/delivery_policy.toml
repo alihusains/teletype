@@ -62,9 +62,9 @@ mode = "paste_verify"
 # rather than a second copy. The cascade never falls back to typing after a
 # paste whose landing is unknown (F-19), so there is no double-delivery.
 #
-# Multi-line dictation into a terminal is still refused upstream
-# (refuse_newline_in_terminal) because a newline submits the line; single-line
-# text — the common case — is what this route carries.
+# Line breaks never reach a terminal: dictation into one is flattened to a
+# single line upstream (delivery::terminal_safe_text) because a newline submits
+# the line, so this route only ever carries single-line text.
 ["com.apple.Terminal"]
 mode = "paste_verify"
 

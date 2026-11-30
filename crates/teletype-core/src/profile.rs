@@ -772,6 +772,44 @@ mod tests {
         }
     }
 
+    /// Every real terminal resolves to Off through the same classifier the
+    /// delivery layer uses, whatever the global level, unless the user set an
+    /// explicit per-app or "terminal" override.
+    #[test]
+    fn real_terminals_resolve_to_off_without_an_override() {
+        let empty = BTreeMap::new();
+        for (id, name) in crate::context::tests::REAL_TERMINALS {
+            let ctx = crate::context::normalize(id, name);
+            for global in [
+                PolishProfile::Natural,
+                PolishProfile::Structured,
+                PolishProfile::Transform,
+            ] {
+                assert_eq!(
+                    resolve_take_profile(&ctx, &empty, global, LONG_TAKE_WORDS, false, |p| p),
+                    PolishProfile::Off,
+                    "{id} / {name} under {global:?}"
+                );
+            }
+            assert_eq!(resolved_app_key(&ctx, &empty), "terminal", "{id} / {name}");
+        }
+    }
+
+    /// An explicit "terminal" override is the user's choice and wins over the
+    /// Off row (precedence 1). Delivery still flattens line breaks for a
+    /// terminal, so an override can change the words but can never submit a
+    /// line.
+    #[test]
+    fn explicit_terminal_override_still_wins() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("terminal".to_string(), PolishProfile::Transform);
+        let ctx = crate::context::normalize("app.crynta.terax", "Terax");
+        assert_eq!(
+            resolve_take_profile(&ctx, &overrides, PolishProfile::Transform, 10, false, |p| p),
+            PolishProfile::Transform
+        );
+    }
+
     #[test]
     fn ai_chat_apps_map_to_natural_by_name() {
         let empty = BTreeMap::new();

@@ -211,9 +211,20 @@ const TERMINAL: &[&str] = &[
     "iterm",
     "iterm2",
     "dev.warp.warp-stable",
+    "dev.warp.warp",
     "warp",
     "com.mitchellh.ghostty",
     "ghostty",
+    "com.cmuxterm.app",
+    "cmux",
+    "net.kovidgoyal.kitty",
+    "kitty",
+    "com.github.wez.wezterm",
+    "wezterm",
+    "wezterm-gui",
+    "org.alacritty",
+    "io.alacritty",
+    "alacritty",
     "com.torch.openconsole",
     "app.crynta.terax",
     "terax",
@@ -286,7 +297,7 @@ fn classify(id: &str, name: &str) -> (AppType, f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -448,6 +459,73 @@ mod tests {
             "com.google.Chrome",
             "Google Chrome"
         )));
+    }
+
+    /// The terminals people actually dictate into, by the bundle id (macOS)
+    /// or process name (Windows) the platform reports, and by display name.
+    /// Mixed case on purpose: the platform reports ids like
+    /// `com.mitchellh.ghostty` and `net.kovidgoyal.kitty` with capitals in
+    /// some APIs, and the match must not care (F8). A terminal that falls to
+    /// `Unknown` loses both the terminal delivery rule and the Off profile.
+    pub(crate) const REAL_TERMINALS: &[(&str, &str)] = &[
+        ("com.cmuxterm.app", "cmux"),
+        ("com.mitchellh.ghostty", "Ghostty"),
+        ("net.kovidgoyal.kitty", "kitty"),
+        ("com.github.wez.wezterm", "WezTerm"),
+        ("org.alacritty", "Alacritty"),
+        ("io.alacritty", "Alacritty"),
+        ("dev.warp.Warp-Stable", "Warp"),
+        ("dev.warp.Warp", "Warp"),
+        ("com.googlecode.iterm2", "iTerm2"),
+        ("com.googlecode.iterm2", "iTerm"),
+        ("com.apple.Terminal", "Terminal"),
+        ("app.crynta.terax", "Terax"),
+        // Windows process names.
+        ("WindowsTerminal", "WindowsTerminal"),
+        ("wezterm-gui", "wezterm-gui"),
+        ("alacritty", "alacritty"),
+        ("kitty", "kitty"),
+    ];
+
+    #[test]
+    fn real_terminals_classify_as_terminal_by_id_and_by_name() {
+        for (id, name) in REAL_TERMINALS {
+            assert_eq!(
+                normalize(id, name).application_type,
+                AppType::Terminal,
+                "{id} / {name}"
+            );
+            assert_eq!(
+                normalize(id, "").application_type,
+                AppType::Terminal,
+                "{id} as an id alone"
+            );
+            assert_eq!(
+                normalize("", name).application_type,
+                AppType::Terminal,
+                "{name} as a name alone"
+            );
+        }
+    }
+
+    /// tmux, screen and friends run inside a terminal app: the frontmost app
+    /// is the host terminal, so they need no entry of their own. Editors and
+    /// AI chat apps must not be swept into the terminal list.
+    #[test]
+    fn editors_and_ai_chat_apps_are_not_terminals() {
+        for (id, name) in [
+            ("com.todesktop.230313mzl4w4u92", "Cursor"),
+            ("github.copilot", ""),
+            ("com.microsoft.VSCode", "Code"),
+            ("com.openai.chat", "ChatGPT"),
+            ("com.anthropic.claudefordesktop", "Claude"),
+        ] {
+            assert_ne!(
+                normalize(id, name).application_type,
+                AppType::Terminal,
+                "{id} {name}"
+            );
+        }
     }
 
     /// F11: Cursor and Copilot-in-editor are code editors, not AI chat, so

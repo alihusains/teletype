@@ -215,6 +215,11 @@ pub struct AppState {
     /// while `ensure_local_provider` is warming up; a second caller sees
     /// true and skips rather than spawning a second server.
     pub llm_loading: Mutex<bool>,
+    /// The last first-use start failure of the local polish model, as
+    /// `(model id, error)`. Cleared when a start succeeds. Lets the
+    /// readiness panel and the post-take card say the model could not start
+    /// (for example a missing `llama-server`) instead of reporting nothing.
+    pub llm_load_error: Mutex<Option<(String, String)>>,
     /// The speech provider, behind the idle-unload timer (BUG-003).
     pub speech:
         teletype_inference::manager::SpeechModelManager<Box<dyn teletype_speech::SpeechProvider>>,
@@ -391,6 +396,7 @@ impl AppState {
             decision: std::sync::Arc::new(std::sync::Mutex::new(None)),
             command_decider: command_mode::DeciderSlot::new(),
             llm_loading: Mutex::new(false),
+            llm_load_error: Mutex::new(None),
             speech: teletype_inference::manager::SpeechModelManager::new(
                 std::path::PathBuf::new(),
                 Box::new(teletype_speech::whisper::WhisperProvider::default())
@@ -1036,6 +1042,7 @@ pub fn run() {
                 command_decider: command_mode::DeciderSlot::new(),
                 traces: crate::dictation::dictation_stages::TraceStore::new(),
                 llm_loading: Mutex::new(false),
+                llm_load_error: Mutex::new(None),
                 speech: teletype_inference::manager::SpeechModelManager::new(
                     std::path::PathBuf::new(),
                     Box::new(teletype_speech::whisper::WhisperProvider::new()),

@@ -120,7 +120,8 @@ from (see `roadmap.md` "Feature -> EW source map").
 - **Cursor-aware insertion repair runs AFTER the chain:** one caret-context read, one
   repair candidate, revalidated at each paste route's commit boundary. No caret context
   -> legacy payload (degrades to "paste the text", never breaks it). Terminal payloads
-  with a newline are REFUSED (a newline in a terminal submits the command).
+  with a newline are flattened to one line (a newline in a terminal submits the command,
+  so none is ever typed; the words are still delivered).
 - **Casing at the seam needs NSSpellChecker/NLTagger** (12 languages, tiered by measured
   dictionary honesty). The no-context legacy fallback already ships, so this degrades,
   not breaks.
