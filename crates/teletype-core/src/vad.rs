@@ -15,7 +15,18 @@
 //!   keep alive; creating it per-take would add a startup cost).
 //! - The detector is fed 32 ms chunks (512 samples @ 16 kHz). Callers that
 //!   receive audio in larger frames must split it into `chunk_size()`-sized
-//!   pieces in arrival order.
+//!   pieces in arrival order. The audio MUST be 16 kHz mono f32 in [-1, 1]:
+//!   Silero's 16 kHz weights score 48 kHz audio as noise.
+//!
+//! VAD-1 policy (from first principles; Silero's MIT reference operating
+//! points): the raw per-chunk probability is smoothed with a short
+//! exponential average, speech starts only when the smoothed probability
+//! holds above the onset threshold for a minimum speech duration, and ends
+//! when it falls below a LOWER offset threshold (hysteresis), so one dip
+//! inside a word neither ends the utterance nor restarts the pause timer,
+//! and one click never starts it. The detector remembers where the current
+//! utterance began, minus a ~0.5 s pre-roll, so a consumer that cuts audio
+//! at the onset does not clip the first word.
 
 use silero_vad_pure::{SampleRate, SileroVad};
 use std::time::Duration;
@@ -23,6 +34,185 @@ use std::time::Duration;
 /// Speech probability at or above this is "a person is speaking" for this
 /// chunk. Silero's default operating point is 0.5.
 const SPEECH_THRESHOLD: f32 = 0.5;
+
+/// The tunable VAD policy. [`Default`] is the production operating point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VadPolicy {
+    /// Smoothed probability at or above which a chunk may start speech
+    /// (Silero's default operating point, 0.5).
+    pub onset_threshold: f32,
+    /// Smoothed probability below which speech ends. Lower than the onset
+    /// threshold (hysteresis); Silero's reference uses onset - 0.15.
+    pub offset_threshold: f32,
+    /// Weight of the newest chunk in the exponential moving average
+    /// (1.0 = no smoothing).
+    pub smoothing: f32,
+    /// Speech must hold above the onset threshold this long before it
+    /// counts, so a click or a cough-length blip does not arm auto-stop.
+    pub min_speech: Duration,
+    /// Audio kept before a detected onset (word-onset capture).
+    pub preroll: Duration,
+}
+
+impl Default for VadPolicy {
+    fn default() -> Self {
+        Self {
+            onset_threshold: SPEECH_THRESHOLD,
+            offset_threshold: 0.35,
+            smoothing: 0.6,
+            min_speech: Duration::from_millis(50),
+            preroll: Duration::from_millis(512),
+        }
+    }
+}
+
+/// Smoothed-probability + hysteresis state machine over per-chunk Silero
+/// probabilities. Pure (no model): the detector drives it live and
+/// [`speech_regions`] drives it over a finished take, so both agree.
+#[derive(Debug, Clone)]
+pub struct SpeechTracker {
+    policy: VadPolicy,
+    smoothed: Option<f32>,
+    in_speech: bool,
+    /// Consecutive chunks at or above the onset threshold while not in speech.
+    onset_run: u64,
+    /// Consecutive chunks whose RAW probability is below the offset
+    /// threshold. When smoothing finally ends speech, the silence is dated
+    /// back to the first of these chunks, so smoothing never delays the
+    /// stop timer.
+    below_run: u64,
+}
+
+/// What one chunk did to a [`SpeechTracker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackerStep {
+    /// No state change.
+    Hold,
+    /// Speech started; it began `run_chunks` chunks ago (this chunk included).
+    Onset { run_chunks: u64 },
+    /// Speech ended; the silence began `silent_chunks` chunks ago (this
+    /// chunk included).
+    Offset { silent_chunks: u64 },
+}
+
+impl SpeechTracker {
+    pub fn new(policy: VadPolicy) -> Self {
+        Self {
+            policy,
+            smoothed: None,
+            in_speech: false,
+            onset_run: 0,
+            below_run: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.policy);
+    }
+
+    pub fn policy(&self) -> VadPolicy {
+        self.policy
+    }
+
+    pub fn in_speech(&self) -> bool {
+        self.in_speech
+    }
+
+    /// The smoothed probability after the last chunk (0.0 before any).
+    pub fn smoothed(&self) -> f32 {
+        self.smoothed.unwrap_or(0.0)
+    }
+
+    /// Feed one chunk's raw probability. `chunk_secs` is the chunk's
+    /// wall-clock length (it turns `min_speech` into a chunk count).
+    pub fn update(&mut self, prob: f32, chunk_secs: f64) -> TrackerStep {
+        let p = prob.clamp(0.0, 1.0);
+        let a = self.policy.smoothing.clamp(0.0, 1.0);
+        let s = match self.smoothed {
+            None => p,
+            Some(prev) => a * p + (1.0 - a) * prev,
+        };
+        self.smoothed = Some(s);
+        self.below_run = if p < self.policy.offset_threshold {
+            self.below_run + 1
+        } else {
+            0
+        };
+        if self.in_speech {
+            if s < self.policy.offset_threshold {
+                self.in_speech = false;
+                self.onset_run = 0;
+                return TrackerStep::Offset {
+                    silent_chunks: self.below_run.max(1),
+                };
+            }
+            return TrackerStep::Hold;
+        }
+        if s >= self.policy.onset_threshold {
+            self.onset_run += 1;
+        } else {
+            self.onset_run = 0;
+        }
+        let held = self.onset_run as f64 * chunk_secs;
+        // A tiny tolerance so 50 ms at 48 kHz (5 x 10.67 ms) and 2 x 32 ms
+        // at 16 kHz both qualify without float noise deciding.
+        if self.onset_run > 0 && held + 1e-6 >= self.policy.min_speech.as_secs_f64() {
+            self.in_speech = true;
+            let run_chunks = self.onset_run;
+            self.onset_run = 0;
+            return TrackerStep::Onset { run_chunks };
+        }
+        TrackerStep::Hold
+    }
+}
+
+/// Speech regions of a finished take, as half-open sample ranges, from
+/// per-chunk raw probabilities: the [`SpeechTracker`] decides onset/offset,
+/// each region is widened by `policy.preroll` before and `tail` after, and
+/// overlapping regions are merged. Empty when no speech held long enough.
+pub fn speech_regions(
+    probs: &[f32],
+    chunk: usize,
+    sample_rate: u32,
+    policy: VadPolicy,
+    tail: Duration,
+) -> Vec<std::ops::Range<usize>> {
+    let sr = sample_rate.max(1) as f64;
+    let chunk_secs = chunk as f64 / sr;
+    let total = probs.len() * chunk;
+    let pre = (policy.preroll.as_secs_f64() * sr) as usize;
+    let post = (tail.as_secs_f64() * sr) as usize;
+    let mut tracker = SpeechTracker::new(policy);
+    let mut raw: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, &p) in probs.iter().enumerate() {
+        match tracker.update(p, chunk_secs) {
+            TrackerStep::Onset { run_chunks } => {
+                open = Some((i + 1 - run_chunks as usize) * chunk);
+            }
+            TrackerStep::Offset { silent_chunks } => {
+                if let Some(start) = open.take() {
+                    let end = (i + 1).saturating_sub(silent_chunks as usize) * chunk;
+                    raw.push((start, end.max(start + chunk)));
+                }
+            }
+            TrackerStep::Hold => {}
+        }
+    }
+    if let Some(start) = open {
+        raw.push((start, total));
+    }
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (s, e) in raw {
+        let s = s.saturating_sub(pre);
+        let e = (e + post).min(total);
+        match out.last_mut() {
+            Some(last) if s <= last.end => last.end = last.end.max(e),
+            _ => out.push(s..e),
+        }
+    }
+    out
+}
 
 /// How long silence must persist, after speech has been seen, before the
 /// detector reports the utterance finished.
@@ -97,6 +287,13 @@ pub struct VadDetector {
     /// Exposed via [`VadDetector::last_probability`] so a segmenter can reuse
     /// the same Silero pass instead of running a second engine (P4.1 feeding).
     last_prob: f32,
+    /// VAD-1: smoothing + hysteresis over the raw probabilities.
+    tracker: SpeechTracker,
+    /// Samples (at the feed rate) processed this take.
+    samples_seen: u64,
+    /// Sample index where the current/most recent utterance began, minus
+    /// the pre-roll (clamped to 0). `None` until the first onset.
+    utterance_start: Option<u64>,
 }
 
 /// What the detector reports to its caller.
@@ -122,7 +319,38 @@ impl VadDetector {
             fired: false,
             pending: Vec::new(),
             last_prob: 0.0,
+            tracker: SpeechTracker::new(VadPolicy::default()),
+            samples_seen: 0,
+            utterance_start: None,
         }
+    }
+
+    /// Replace the smoothing/hysteresis/pre-roll policy (takes effect from
+    /// the next chunk; resets the tracker).
+    pub fn set_policy(&mut self, policy: VadPolicy) {
+        self.tracker = SpeechTracker::new(policy);
+    }
+
+    pub fn policy(&self) -> VadPolicy {
+        self.tracker.policy()
+    }
+
+    /// Whether the hysteresis state machine is currently in speech.
+    pub fn is_speech(&self) -> bool {
+        self.tracker.in_speech()
+    }
+
+    /// The smoothed speech probability after the last chunk.
+    pub fn smoothed_probability(&self) -> f32 {
+        self.tracker.smoothed()
+    }
+
+    /// Sample index (at the feed rate, from the start of the take) where the
+    /// current or most recent utterance began, minus the pre-roll and
+    /// clamped to 0. `None` before the first onset. A consumer that cuts
+    /// audio at speech onset should cut here so the first word is whole.
+    pub fn utterance_start_sample(&self) -> Option<u64> {
+        self.utterance_start
     }
 
     /// Convenience constructor for the built-in Silero engine at 16 kHz.
@@ -159,6 +387,9 @@ impl VadDetector {
         self.fired = false;
         self.pending.clear();
         self.last_prob = 0.0;
+        self.tracker.reset();
+        self.samples_seen = 0;
+        self.utterance_start = None;
         self.engine.reset();
     }
 
@@ -182,14 +413,33 @@ impl VadDetector {
         }
         let prob = self.engine.process(chunk);
         self.last_prob = prob;
-        let is_speech = prob >= SPEECH_THRESHOLD;
-        if is_speech {
-            self.speech_seen = true;
-            self.silent_chunks = 0;
-            return VadEvent::Continue;
+        self.samples_seen += chunk.len() as u64;
+        let chunk_secs = chunk.len() as f64 / self.sample_rate.max(1) as f64;
+        match self.tracker.update(prob, chunk_secs) {
+            TrackerStep::Onset { run_chunks } => {
+                self.speech_seen = true;
+                self.silent_chunks = 0;
+                let onset = self
+                    .samples_seen
+                    .saturating_sub(run_chunks * chunk.len() as u64);
+                let pre = (self.tracker.policy().preroll.as_secs_f64()
+                    * self.sample_rate.max(1) as f64) as u64;
+                self.utterance_start = Some(onset.saturating_sub(pre));
+                return VadEvent::Continue;
+            }
+            TrackerStep::Offset { silent_chunks } => {
+                // The silence is dated back to its first raw-silent chunk,
+                // so smoothing never lengthens the configured pause.
+                self.silent_chunks = silent_chunks;
+            }
+            TrackerStep::Hold if self.tracker.in_speech() => {
+                self.silent_chunks = 0;
+                return VadEvent::Continue;
+            }
+            TrackerStep::Hold => {
+                self.silent_chunks += 1;
+            }
         }
-        // Silent chunk.
-        self.silent_chunks += 1;
         // We only stop on silence that *follows* speech. Leading silence
         // (before the user starts talking) must never trigger a stop.
         if self.speech_seen && self.silence_elapsed() >= self.silence_duration {

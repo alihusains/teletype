@@ -1,0 +1,77 @@
+# Vendored from crates.io silero-vad-pure 0.1.1 (MIT, see LICENSE) and
+# patched in via `[patch.crates-io]` in the workspace root (VAD-1).
+#
+# The only behavioural change: `SileroVad::process` now prepends the 64-sample
+# (16 kHz; 32 at 8 kHz) context from the previous window, exactly as the
+# reference Silero v5/v6 `OnnxWrapper` does. 0.1.1 fed the bare 512-sample
+# window, so every probability collapsed below ~0.16 on real speech. The
+# context-free path survives as `process_without_context` for the A/B test in
+# `crates/teletype-core/tests/vad_corpus.rs`. Upstream:
+# https://github.com/huanglizhuo/silero-vad-rust (issue #1).
+
+[package]
+edition = "2024"
+name = "silero-vad-pure"
+version = "0.1.1"
+build = false
+include = [
+    "src/**/*",
+    "assets/silero_vad.bin",
+    "examples/*.rs",
+    "Cargo.toml",
+    "README.md",
+    "LICENSE",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Pure-Rust silero-vad (v6.2) inference engine, no inference frameworks"
+homepage = "https://github.com/huanglizhuo/silero-vad-rust"
+readme = "README.md"
+keywords = [
+    "silero",
+    "vad",
+    "voice-activity",
+    "speech",
+    "audio",
+]
+categories = [
+    "multimedia::audio",
+    "artificial-intelligence",
+]
+license = "MIT"
+repository = "https://github.com/huanglizhuo/silero-vad-rust"
+
+[features]
+accelerate = ["dep:accelerate-src"]
+default = ["accelerate"]
+profile = []
+
+[lib]
+name = "silero_vad_pure"
+path = "src/lib.rs"
+
+[[example]]
+name = "bench"
+path = "examples/bench.rs"
+
+[[example]]
+name = "bench_stages"
+path = "examples/bench_stages.rs"
+
+[dependencies.matrixmultiply]
+version = "0.3"
+
+[dev-dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[dev-dependencies.serde_json]
+version = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies.accelerate-src]
+version = "0.3"
+optional = true
+

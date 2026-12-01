@@ -679,62 +679,46 @@ impl<'a> Pipeline<'a> {
                                     raw_user_override,
                                 ),
                             };
-                            let mut result = engine::run_transform_blocking(
-                                provider,
-                                t,
-                                &protected.text,
-                                &ctx,
-                                &mut self.token_sink,
-                            );
-                            if result.input_text.is_none() {
-                                result.input_text = Some(input_text.clone());
-                            }
                             // P6.3: protected-terms guard. After the model
                             // output has passed the validator, verify that
                             // protected tokens (lexicon terms, numbers, URLs,
                             // emails, code identifiers) survived the
                             // round-trip. Changed tokens are restored in
                             // place; > 3 changes or a hallucinated phrase
-                            // rejects the model output entirely.
-                            if result.transformed {
-                                let protected_spans = crate::transforms::guard::collect_protected(
-                                    &protected.text,
-                                    &self
-                                        .dictionary
-                                        .words
-                                        .iter()
-                                        .map(|w| w.word.clone())
-                                        .collect::<Vec<_>>(),
+                            // rejects the model output. The engine applies it
+                            // per chunk on a chunked long take, so one bad
+                            // chunk keeps only its own input.
+                            let guard_terms: Vec<String> = self
+                                .dictionary
+                                .words
+                                .iter()
+                                .map(|w| w.word.clone())
+                                .collect();
+                            let guard = |input: &str, polished: &str| {
+                                let spans = crate::transforms::guard::collect_protected(
+                                    input,
+                                    &guard_terms,
                                     &[],
                                 );
                                 match crate::transforms::guard::restore_or_reject(
-                                    &protected.text,
-                                    &result.text,
-                                    &protected_spans,
+                                    input, polished, &spans,
                                 ) {
-                                    crate::transforms::guard::GuardResult::Accept(guarded) => {
-                                        if guarded != result.text {
-                                            tracing::info!("guard_restored_protected_tokens");
-                                        }
-                                        result.text = guarded;
-                                    }
+                                    crate::transforms::guard::GuardResult::Accept(t) => Ok(t),
                                     crate::transforms::guard::GuardResult::Reject { reason } => {
-                                        tracing::info!(reason = %reason, "guard_rejected_polish_output");
-                                        // The fallback hands the user the text
-                                        // before the transform, so it never sees
-                                        // the engine-exit sanitizer. Live shape:
-                                        // history row 39c86ce7, the Apple on-device
-                                        // engine emitted "I mean Monday.." and a
-                                        // guard reject returned it verbatim.
-                                        result.text = engine::sanitize_punctuation(&protected.text);
-                                        result.transformed = false;
-                                        result.metrics.fell_back = true;
-                                        result.metrics.skip_reason =
-                                            Some(engine::SkipReason::ValidationRejected {
-                                                kind: format!("guard: {reason}"),
-                                            });
+                                        Err(reason)
                                     }
                                 }
+                            };
+                            let mut result = engine::run_transform_guarded(
+                                provider,
+                                t,
+                                &protected.text,
+                                &ctx,
+                                &mut self.token_sink,
+                                Some(&guard),
+                            );
+                            if result.input_text.is_none() {
+                                result.input_text = Some(input_text.clone());
                             }
                             (result.text.clone(), Some(result))
                         }

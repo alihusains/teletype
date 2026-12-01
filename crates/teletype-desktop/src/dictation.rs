@@ -2548,35 +2548,104 @@ thread_local! {
 /// The engine is created per call (one Silero init per final decode, a few
 /// ms on CPU) — the auto-stop `VadSlot` is a different, long-lived instance.
 pub fn trim_silence_vad(samples: &[f32]) -> &[f32] {
-    // The trim only needs per-chunk speech probabilities, so it drives the
-    // Silero engine directly (512-sample chunks at 16 kHz) instead of the
-    // timing-policy `VadDetector` wrapper.
-    let Ok(mut engine) = silero_vad_pure::SileroVad::new(silero_vad_pure::SampleRate::Hz16000)
-    else {
-        return samples;
-    };
-    let chunk = engine.chunk_size(); // 512 samples = 32 ms @ 16 kHz
-    let chunks = samples.len() / chunk;
-    if chunks == 0 {
-        return samples;
+    match vad_speech_scan(samples) {
+        Some(scan) => trim_silence_vad_from_scan(samples, &scan),
+        None => samples,
     }
-    // Per-chunk speech probability; a chunk counts as speech at Silero's
-    // default operating point (same threshold as the auto-stop detector).
-    let mut speech: Vec<bool> = Vec::with_capacity(chunks);
-    for c in 0..chunks {
-        let Ok(p) = engine.process(&samples[c * chunk..(c + 1) * chunk]) else {
-            return samples; // engine error: never drop the audio
-        };
-        speech.push(p >= 0.5);
-    }
-    trim_silence_vad_with_probe(samples, chunk, &speech)
 }
 
-/// F-70: the per-chunk speech probe the no-speech gate uses. Runs the Silero
-/// engine over the 16 kHz samples and returns the indices of the chunks it
-/// classifies as speech (empty when the take has no speech at all). Kept
-/// separate from [`trim_silence_vad`] so the gate and the trim share one
-/// definition of "speech" without the trim's padding maths.
+/// One Silero pass over a take: the per-chunk speech decision at Silero's
+/// default operating point (the same threshold as the auto-stop detector).
+/// The release path needs this for both the no-speech gate and the trim;
+/// it used to run the model twice over the whole take, and the pure-Rust
+/// Silero costs about 88 ms per second of audio in a debug build (5.3 s
+/// for a 60 s take), a few ms per second when optimised.
+pub(crate) struct VadScan {
+    /// Samples per Silero chunk (512 at 16 kHz, 32 ms).
+    chunk: usize,
+    /// One entry per whole chunk, in order.
+    speech: Vec<bool>,
+    /// A chunk the engine could not score. The trim then keeps the audio
+    /// unchanged (never drop the user's audio on an engine error); the
+    /// no-speech probe skips that chunk, as it always did.
+    engine_error: bool,
+}
+
+impl VadScan {
+    /// The indices of the chunks classified as speech (empty when the take
+    /// has no speech at all). Same answer the standalone probe gave.
+    pub(crate) fn speech_chunks(&self) -> Vec<usize> {
+        self.speech
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &s)| s.then_some(i))
+            .collect()
+    }
+}
+
+/// Runs Silero once over `samples` (16 kHz mono). `None` when the engine
+/// cannot be built.
+pub(crate) fn vad_speech_scan(samples: &[f32]) -> Option<VadScan> {
+    // Drives the Silero engine directly (512-sample chunks at 16 kHz)
+    // instead of the timing-policy `VadDetector` wrapper.
+    let mut engine = silero_vad_pure::SileroVad::new(silero_vad_pure::SampleRate::Hz16000).ok()?;
+    let chunk = engine.chunk_size(); // 512 samples = 32 ms @ 16 kHz
+    let chunks = samples.len() / chunk.max(1);
+    let mut speech: Vec<bool> = Vec::with_capacity(chunks);
+    let mut engine_error = false;
+    for c in 0..chunks {
+        match engine.process(&samples[c * chunk..(c + 1) * chunk]) {
+            Ok(p) => speech.push(p >= 0.5),
+            Err(_) => {
+                engine_error = true;
+                speech.push(false);
+            }
+        }
+    }
+    Some(VadScan {
+        chunk,
+        speech,
+        engine_error,
+    })
+}
+
+/// [`trim_silence_vad`] from an existing scan of the same samples.
+pub(crate) fn trim_silence_vad_from_scan<'a>(samples: &'a [f32], scan: &VadScan) -> &'a [f32] {
+    if scan.engine_error || scan.speech.is_empty() {
+        return samples; // engine error, or under one chunk: keep the audio
+    }
+    trim_silence_vad_with_probe(samples, scan.chunk, &scan.speech)
+}
+
+/// The take audio a terminal `Transcribed` event carries for the command
+/// decider (A.3.3).
+///
+/// The streaming release path used to VAD-trim the whole take for this on
+/// every take, after the ASR had finished and before the text pipeline
+/// started, although only a Command take ever reads it. That full Silero
+/// pass was the largest single cost between release and paste on long
+/// takes. The streaming path now hands over the untrimmed audio and the
+/// pipeline worker trims it only when the decider actually runs, so the
+/// decider sees exactly the audio it saw before.
+#[derive(Debug, Clone)]
+pub enum TakePcm {
+    /// Already trimmed by the release worker (the whole-take path, which
+    /// trims for its own decode anyway).
+    Trimmed(Vec<f32>),
+    /// Not trimmed yet: [`trim_silence_vad`] runs on first use.
+    Untrimmed(Vec<f32>),
+}
+
+impl TakePcm {
+    /// The audio the command decider classifies: VAD-trimmed take audio.
+    pub fn into_decider_pcm(self) -> Vec<f32> {
+        match self {
+            TakePcm::Trimmed(pcm) => pcm,
+            TakePcm::Untrimmed(pcm) => trim_silence_vad(&pcm).to_vec(),
+        }
+    }
+}
+
 /// F-70: whether the no-speech gate drops this take, i.e. skips the ASR
 /// decode entirely. True only when the VAD found no speech AND the take's
 /// peak sits below [`NO_SPEECH_ENERGY_FLOOR`]; a faint take at or above the
@@ -2652,28 +2721,15 @@ fn selected_speech_model_installed(selected_id: &str, models_dir: &std::path::Pa
     }
 }
 
-fn vad_speech_probe(samples: &[f32]) -> Vec<usize> {
-    let Ok(mut engine) = silero_vad_pure::SileroVad::new(silero_vad_pure::SampleRate::Hz16000)
-    else {
-        return Vec::new();
-    };
-    let chunk = engine.chunk_size();
-    let chunks = samples.len() / chunk;
-    let mut speech = Vec::new();
-    for c in 0..chunks {
-        let Ok(p) = engine.process(&samples[c * chunk..(c + 1) * chunk]) else {
-            continue;
-        };
-        if p >= 0.5 {
-            speech.push(c);
-        }
-    }
-    speech
-}
-
 /// Core trimming arithmetic, given the per-chunk speech/silence decision
 /// (decoupled from the model so the padding math is testable without
 /// Silero's speech recognizer — synthetic tones don't reliably trigger it).
+///
+/// VAD-1: the lead keeps the VAD pre-roll (512 ms, 16 chunks) before the
+/// first speech chunk so a soft word onset that Silero scores late is not
+/// clipped; the tail keeps 150 ms after the last speech chunk, as before.
+/// This only mattered once the VAD worked: with the dead engine no chunk
+/// was speech and the take always came back whole.
 pub fn trim_silence_vad_with_probe<'a>(
     samples: &'a [f32],
     chunk: usize,
@@ -2686,8 +2742,10 @@ pub fn trim_silence_vad_with_probe<'a>(
     match (first, last) {
         (None, _) => samples, // no speech seen: never drop the audio
         (Some(f), Some(l)) => {
+            let preroll_ms = teletype_core::vad::VadPolicy::default().preroll.as_millis() as u64;
+            let lead = (preroll_ms * SR as u64 / 1000) as usize / chunk.max(1);
             let pad = (PADDING_MS * SR as u64 / 1000) as usize / chunk.max(1);
-            let start = f.saturating_sub(pad) * chunk;
+            let start = f.saturating_sub(lead) * chunk;
             let end = ((l + 1) + pad).min(samples.len() / chunk.max(1)) * chunk;
             &samples[start..end.max(start)]
         }

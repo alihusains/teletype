@@ -16,6 +16,9 @@ serde_json = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+teletype-inference = { path = "../teletype-inference" }
+rusqlite = { workspace = true }
+tracing = { workspace = true }
 symphonia = "0.5"
 tempfile = "3"
 

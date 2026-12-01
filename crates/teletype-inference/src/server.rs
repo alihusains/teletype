@@ -51,7 +51,12 @@ const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// against `--reasoning-budget 0`, which suppresses the block a different way
 /// and degrades output.
 fn default_chat_template_kwargs(model_id: &str) -> &'static str {
-    if model_id == "s1-mini" || model_id == "qwen3.5-2b" || model_id == "qwen3.5-0.8b" {
+    // Qwen3 0.6B is a hybrid thinking model: with thinking on it spends the
+    // whole polish budget reasoning and returns no content.
+    if matches!(
+        model_id,
+        "s1-mini" | "qwen3.5-2b" | "qwen3.5-0.8b" | "qwen3-0.6b"
+    ) {
         r#"{"enable_thinking":false}"#
     } else {
         r#"{}"#
@@ -281,6 +286,29 @@ impl ServerProvider {
 
     pub fn model_path(&self) -> Option<&Path> {
         Some(&self.path)
+    }
+
+    /// Counts the tokens `text` encodes to with the loaded model's own
+    /// tokenizer (llama-server `/tokenize`). Used by the polish replay
+    /// harness to report token counts; never on the dictation hot path.
+    pub fn count_tokens(&self, text: &str) -> Result<usize, String> {
+        let (base_url, api_key) = self.endpoint()?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+        let value: Value = client
+            .post(format!("{base_url}/tokenize"))
+            .bearer_auth(api_key)
+            .json(&json!({ "content": text }))
+            .send()
+            .map_err(|e| format!("tokenize request failed: {e}"))?
+            .json()
+            .map_err(|e| format!("tokenize response decode: {e}"))?;
+        value["tokens"]
+            .as_array()
+            .map(Vec::len)
+            .ok_or_else(|| "tokenize response missing tokens".to_string())
     }
 
     /// True when the subprocess is up and was ready at warm-up time.
@@ -1322,6 +1350,19 @@ mod tests {
     /// thinking ON, the model emits an empty think block and stops, and every
     /// polish fails with empty content ("S1 generation failed"). The kwargs
     /// must be applied at spawn and on every request.
+    /// Regression (owner replay, 2026-11-30): Qwen3 0.6B is a hybrid
+    /// thinking model listed as polish-capable. With the template default
+    /// (thinking ON) every one of 59 long takes spent its whole token budget
+    /// on reasoning and returned 0 characters of content. It polishes in
+    /// non-thinking mode, like S1-mini and the Qwen3.5 sizes.
+    #[test]
+    fn qwen3_0_6b_polishes_with_thinking_off() {
+        assert_eq!(
+            default_chat_template_kwargs("qwen3-0.6b"),
+            r#"{"enable_thinking":false}"#
+        );
+    }
+
     #[test]
     fn s1_mini_gets_enable_thinking_false_other_models_get_none() {
         assert_eq!(

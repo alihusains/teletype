@@ -863,10 +863,26 @@ fn journey_05c_an_undersized_token_budget_is_visible_not_silent() {
         llm.max_tokens() > 0,
         "the engine must actually ask for a token budget"
     );
+    // A local model polishes a long take in sentence chunks, so the budget
+    // is per request: it must cover the piece that request carried (at
+    // about 4 characters per token, with the 1.4x rewrite headroom).
+    let prompts = llm.prompts();
+    let last = prompts.last().expect("the model was asked");
+    let piece = last
+        .rsplit_once("<<<\n")
+        .and_then(|(_, b)| b.rsplit_once("\n>>>"))
+        .map_or(last.as_str(), |(b, _)| b);
+    let needed = (piece.chars().count() as u32 / 4) * 14 / 10;
     assert!(
-        llm.max_tokens() >= 300,
-        "a long input must not get a budget that guarantees truncation, got {}",
-        llm.max_tokens()
+        llm.max_tokens() >= needed.max(128),
+        "a long input must not get a budget that guarantees truncation, got {} for a \
+         {}-char piece",
+        llm.max_tokens(),
+        piece.chars().count()
+    );
+    assert!(
+        prompts.len() > 1,
+        "a 400-word take on a local model is chunked"
     );
 }
 

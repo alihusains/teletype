@@ -1308,6 +1308,41 @@ mod tests {
         assert_eq!(take_speech_ms(&[]), Some(0));
     }
 
+    /// VAD-1: with the 64-sample context restored, the D019 gate measures
+    /// REAL speech. A spoken corpus command passes the 300 ms floor; 2 s of
+    /// mic-floor noise and a 200 ms noise burst stay under it. Before VAD-1
+    /// the corpus take measured 0 ms (the gate rejected everything).
+    #[test]
+    fn vad_gate_real_engine_passes_real_speech_and_rejects_noise() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../evals/corpus/audio/plain-01.wav");
+        let (rate, speech) = silero_vad_pure::read_wav(&path).expect("corpus wav");
+        assert_eq!(rate, 16_000);
+        let ms = take_speech_ms(&speech).expect("silero builds");
+        assert!(ms >= MIN_SPEECH_MS, "real speech measured only {ms} ms");
+        assert!(
+            vad_gate(&speech).1.is_none(),
+            "real speech must pass the gate"
+        );
+
+        let mut seed = 0x9e37_79b9u32;
+        let mut noise = |len: usize, amp: f32| -> Vec<f32> {
+            (0..len)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 2.0 * amp
+                })
+                .collect()
+        };
+        let floor = noise(32_000, 0.002);
+        assert!(take_speech_ms(&floor).unwrap() < MIN_SPEECH_MS);
+        let mut burst = noise(8_000, 0.002);
+        burst.extend(noise(3_200, 0.2));
+        burst.extend(noise(8_000, 0.002));
+        assert!(take_speech_ms(&burst).unwrap() < MIN_SPEECH_MS);
+        assert!(vad_gate(&burst).1.is_some(), "a noise burst must gate out");
+    }
+
     #[test]
     fn decide_short_take_returns_no_action_without_model() {
         // A 1 s silent take: the gate must skip the model. `model_dir` is

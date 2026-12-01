@@ -72,9 +72,11 @@ fn qwen2b_polish_prompt_is_unchanged() {
     );
 }
 
-/// The message builder: control line first, bare transcript after, and the
-/// override at the user tail only when one is set. The system prompt is the
-/// lean prompt either way (byte-stable for the KV prefix cache).
+/// The message builder: control line first, bare transcript after. An
+/// override goes into the system prompt, scoped by `OVERRIDE_FIDELITY`, never
+/// into the transcript message (the owner replay proved the 0.8B copies a
+/// user-tail instruction into its output). No override keeps the lean
+/// prompt byte-for-byte.
 #[test]
 fn qwen08_message_builder_shapes() {
     let control = S1Control::default();
@@ -89,10 +91,13 @@ fn qwen08_message_builder_shapes() {
 
     let (system, user) =
         build_qwen08_polish_messages(input, &control, Some("Always use British spelling."));
-    assert_eq!(system, QWEN08_POLISH_SYSTEM_PROMPT);
-    assert!(
-        user.ends_with("\n\nExtra instruction from the user: Always use British spelling."),
-        "the override must sit at the user tail: {user}"
+    assert!(system.starts_with(QWEN08_POLISH_SYSTEM_PROMPT));
+    assert!(system.contains("Always use British spelling."));
+    assert!(system.contains(teletype_core::transforms::prompt::OVERRIDE_FIDELITY));
+    assert_eq!(
+        user,
+        format!("[Styling: semi-formal] [Structure: lists] [Context: general]\n{input}"),
+        "the transcript message carries no instruction"
     );
 
     // Whitespace-only override: the stock user message, byte-for-byte.

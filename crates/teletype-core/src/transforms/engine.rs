@@ -509,10 +509,9 @@ fn run_qwen_polish(
 /// to the slim generic prompt and keeps instruction following for the other
 /// presets.
 ///
-/// The user override travels at the USER message tail, not as a system
-/// addendum: live probes found that is the placement the 0.8B actually
-/// reads, and keeping the system prompt byte-stable preserves the KV prefix
-/// cache. The 0.8B still cannot apply a British-spelling override on long
+/// The user override travels in the system prompt, scoped to wording (see
+/// `build_qwen08_polish_messages` for the replay data behind the move). The
+/// 0.8B still cannot apply a British-spelling override on long
 /// transcripts in any placement (proven model limit), so the deterministic
 /// [`apply_british_spelling`] fallback runs on its output in
 /// [`qwen08_polish_postprocess`].
@@ -604,6 +603,64 @@ pub fn run_transform_blocking(
     ctx: &PromptContext,
     on_token: &mut Option<&mut dyn FnMut(&str)>,
 ) -> TransformResult {
+    run_transform_guarded(provider, transform, protected_input, ctx, on_token, None)
+}
+
+/// A post-model check on one polished piece: `(input, polished)` to
+/// `Ok(accepted_text)` (possibly repaired) or `Err(reason)`. The pipeline
+/// passes the P6.3 protected-terms guard and fact check here, so a chunked
+/// take is guarded chunk by chunk and one rejection costs one chunk.
+pub type OutputGuard<'g> = &'g dyn Fn(&str, &str) -> Result<String, String>;
+
+/// Applies `guard` to an accepted model output. A rejection hands back the
+/// input (sanitized, as every polish fallback is) with the guard's reason.
+pub(super) fn apply_guard(
+    mut result: TransformResult,
+    input: &str,
+    guard: Option<OutputGuard<'_>>,
+) -> TransformResult {
+    let Some(guard) = guard else {
+        return result;
+    };
+    if !result.transformed {
+        return result;
+    }
+    match guard(input, &result.text) {
+        Ok(text) => {
+            if text != result.text {
+                tracing::info!("guard_restored_protected_tokens");
+            }
+            result.text = text;
+        }
+        Err(reason) => {
+            tracing::info!(reason = %reason, "guard_rejected_polish_output");
+            // The fallback hands the user the text before the transform, so
+            // it never sees the engine-exit sanitizer. Live shape: history
+            // row 39c86ce7, the Apple on-device engine emitted "I mean
+            // Monday.." and a guard reject returned it verbatim.
+            result.text = sanitize_punctuation(input);
+            result.transformed = false;
+            result.metrics.fell_back = true;
+            result.metrics.skip_reason = Some(SkipReason::ValidationRejected {
+                kind: format!("guard: {reason}"),
+            });
+        }
+    }
+    result
+}
+
+/// [`run_transform_blocking`] with an output guard. A small local model
+/// polishes a long take in sentence chunks (see [`super::chunked`]), each
+/// validated and guarded on its own; everything else runs as before, with
+/// the guard applied once to the whole output.
+pub fn run_transform_guarded(
+    provider: &dyn crate::llm::InferenceProvider,
+    transform: &TransformDefinition,
+    protected_input: &str,
+    ctx: &PromptContext,
+    on_token: &mut Option<&mut dyn FnMut(&str)>,
+    guard: Option<OutputGuard<'_>>,
+) -> TransformResult {
     // T3a: resolve the contract once per run. A context with no profile marker
     // (every pre-T3a caller) keeps the legacy path byte-for-byte.
     let decision = ctx.profile().map(|p| {
@@ -638,49 +695,32 @@ pub fn run_transform_blocking(
         ctx
     };
 
-    let chunks = super::splitter::split_for_polish(protected_input);
-    let result = if chunks.len() == 1 {
-        run_single_chunk(provider, transform, protected_input, ctx, on_token)
+    let is_polish = transform.id == "builtin-polish" || transform.auto_apply;
+    let list_intent = super::list_shape::has_list_intent(protected_input);
+    let chunks = super::chunked::plan(protected_input, is_polish && provider.is_local());
+    let result = if chunks.len() <= 1 {
+        polish_piece(
+            provider,
+            transform,
+            protected_input,
+            ctx,
+            on_token,
+            list_intent,
+            guard,
+        )
+    } else if is_polish && provider.is_local() {
+        super::chunked::run_chunks(
+            provider,
+            transform,
+            &chunks,
+            ctx,
+            on_token,
+            list_intent,
+            guard,
+        )
     } else {
-        let mut full = String::new();
-        let mut any_transformed = false;
-        let mut total_latency = 0u128;
-        for chunk in &chunks {
-            let r = run_single_chunk(provider, transform, chunk, ctx, on_token);
-            if !full.is_empty() {
-                full.push(' ');
-            }
-            // Partial-echo guard (BUG-005): the validator treats a model that
-            // returns the chunk plus extra text (it re-states the chunk, then adds a
-            // polished version) as a valid transform, because the output covers
-            // >=90% of the input. Re-joining such an output duplicates the
-            // re-stated section. When the output is notably longer than the chunk
-            // AND mostly overlaps it, the model re-stated the chunk: use the input.
-            let overlap = validator::longest_common_substring(chunk, &r.text);
-            if r.text.len() > chunk.len() / 10 && overlap.len() > chunk.len() * 7 / 10 {
-                tracing::warn!(
-                    chunk_len = chunk.len(),
-                    out_len = r.text.len(),
-                    "partial echo detected in split chunk; using input for this chunk"
-                );
-                full.push_str(chunk);
-            } else {
-                full.push_str(&r.text);
-            }
-            any_transformed |= r.transformed;
-            total_latency += r.metrics.latency_ms;
-        }
-        TransformResult {
-            text: full,
-            transformed: any_transformed,
-            metrics: TransformMetrics {
-                latency_ms: total_latency,
-                fell_back: !any_transformed,
-                failure: None,
-                skip_reason: None,
-            },
-            input_text: None,
-        }
+        let r = run_legacy_split(provider, transform, &chunks, ctx, on_token, list_intent);
+        apply_guard(r, protected_input, guard)
     };
     if let Some(d) = decision.as_ref() {
         if d.fell_back() {
@@ -694,14 +734,214 @@ pub fn run_transform_blocking(
     result
 }
 
+/// The 2B's output shape. A list comes from the speaker, not from the
+/// setting: `[Structure: lists]` only permits one. The live 2B bulleted every
+/// multi-sentence take and put a leading "- " on single requests
+/// (2026-11-30), so the shape is enforced here instead of trusted to the
+/// model.
+fn shape_qwen2b_output(cleaned: &str, ctx: &PromptContext, list_intent: bool) -> String {
+    let lists_wanted = ctx.s1_control.structure == S1Structure::Lists && list_intent;
+    let shaped = if lists_wanted {
+        super::list_shape::apply_list_style(cleaned, ctx.list_style)
+    } else {
+        super::list_shape::strip_stray_dash_markers(&prose_from_bullets(cleaned))
+    };
+    capitalize_leads(&shaped)
+}
+
+/// True when a rejected piece is worth one conservative retry: the model
+/// answered but the answer failed validation or the guard, or generation ran
+/// past its cap. A skip by design (too short, Off, context, capability) is
+/// not retried.
+fn is_retryable(result: &TransformResult) -> bool {
+    !result.transformed
+        && matches!(
+            result.metrics.skip_reason,
+            Some(SkipReason::ValidationRejected { .. }) | Some(SkipReason::InferenceError { .. })
+        )
+}
+
+/// The conservative second attempt for the small Qwen models (Qwen3.5 2B
+/// and 0.8B, Qwen3 0.6B): the fix-only
+/// prompt ([`super::prompt::QWEN_FIX_SYSTEM_PROMPT`]) on the bare piece, at
+/// temperature 0, through the same shaping and validator. `None` for any
+/// other model or transform (their contract is unchanged).
+fn run_fix_retry(
+    provider: &dyn crate::llm::InferenceProvider,
+    transform: &TransformDefinition,
+    input: &str,
+    ctx: &PromptContext,
+    list_intent: bool,
+) -> Option<TransformResult> {
+    let is_polish = transform.id == "builtin-polish" || transform.auto_apply;
+    let model = provider.model_id();
+    if !is_polish || !matches!(model, "qwen3.5-2b" | "qwen3.5-0.8b" | "qwen3-0.6b") {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let system = super::prompt::QWEN_FIX_SYSTEM_PROMPT.to_string();
+    let raw = run_fixed_messages(
+        provider,
+        input,
+        ctx,
+        &mut None,
+        "Qwen fix",
+        (system.clone(), input.to_string()),
+    );
+    let outcome = match raw {
+        Ok(cleaned) => {
+            let cleaned = match model {
+                "qwen3.5-2b" => shape_qwen2b_output(&cleaned, ctx, list_intent),
+                "qwen3.5-0.8b" => qwen08_polish_postprocess(&cleaned, ctx),
+                _ => capitalize_leads(&strip_single_leading_bullet(&cleaned)),
+            };
+            let prompt = format!("{system}\n{input}");
+            match validator::validate_editor_polish(
+                &cleaned,
+                input,
+                transform,
+                &prompt,
+                ctx.polish_max_change_percent,
+            ) {
+                ValidatedOutput::Transformed(text) => TransformResult {
+                    text,
+                    transformed: true,
+                    metrics: TransformMetrics {
+                        latency_ms: started.elapsed().as_millis(),
+                        ..Default::default()
+                    },
+                    input_text: Some(input.to_string()),
+                },
+                ValidatedOutput::Fallback(orig, failure) => TransformResult {
+                    text: orig,
+                    transformed: false,
+                    metrics: TransformMetrics {
+                        latency_ms: started.elapsed().as_millis(),
+                        fell_back: true,
+                        failure,
+                        skip_reason: failure.map(|f| SkipReason::ValidationRejected {
+                            kind: f.to_string(),
+                        }),
+                    },
+                    input_text: Some(input.to_string()),
+                },
+            }
+        }
+        Err(detail) => TransformResult {
+            text: input.to_string(),
+            transformed: false,
+            metrics: TransformMetrics {
+                latency_ms: started.elapsed().as_millis(),
+                fell_back: true,
+                failure: None,
+                skip_reason: Some(SkipReason::InferenceError {
+                    detail: format!("cleanup generation failed: {detail}"),
+                }),
+            },
+            input_text: Some(input.to_string()),
+        },
+    };
+    Some(finish_polish_text(outcome, transform, ctx, list_intent))
+}
+
+/// Polishes one piece (a whole short take or one chunk of a long one): the
+/// normal pass, then the guard; when that is rejected on a small Qwen model,
+/// one fix-only retry, guarded the same way. The first rejection's reason is
+/// kept when the retry fails too, so the user sees what went wrong first.
+pub(super) fn polish_piece(
+    provider: &dyn crate::llm::InferenceProvider,
+    transform: &TransformDefinition,
+    input: &str,
+    ctx: &PromptContext,
+    on_token: &mut Option<&mut dyn FnMut(&str)>,
+    list_intent: bool,
+    guard: Option<OutputGuard<'_>>,
+) -> TransformResult {
+    let first = apply_guard(
+        run_single_chunk(provider, transform, input, ctx, on_token, list_intent),
+        input,
+        guard,
+    );
+    if !is_retryable(&first) {
+        return first;
+    }
+    let Some(retry) = run_fix_retry(provider, transform, input, ctx, list_intent) else {
+        return first;
+    };
+    let mut retry = apply_guard(retry, input, guard);
+    tracing::info!(accepted = retry.transformed, "polish_fix_retry");
+    if retry.transformed {
+        retry.metrics.latency_ms += first.metrics.latency_ms;
+        retry
+    } else {
+        let mut first = first;
+        first.metrics.latency_ms += retry.metrics.latency_ms;
+        first
+    }
+}
+
+/// The original >500-word split for providers that are not small local
+/// models: chunks are transformed and re-joined, and the whole output is
+/// guarded once afterwards.
+fn run_legacy_split(
+    provider: &dyn crate::llm::InferenceProvider,
+    transform: &TransformDefinition,
+    chunks: &[super::chunked::Chunk],
+    ctx: &PromptContext,
+    on_token: &mut Option<&mut dyn FnMut(&str)>,
+    list_intent: bool,
+) -> TransformResult {
+    let mut full = String::new();
+    let mut any_transformed = false;
+    let mut total_latency = 0u128;
+    for chunk in chunks.iter().map(|c| c.text.as_str()) {
+        let r = run_single_chunk(provider, transform, chunk, ctx, on_token, list_intent);
+        if !full.is_empty() {
+            full.push(' ');
+        }
+        // Partial-echo guard (BUG-005): the validator treats a model that
+        // returns the chunk plus extra text (it re-states the chunk, then adds a
+        // polished version) as a valid transform, because the output covers
+        // >=90% of the input. Re-joining such an output duplicates the
+        // re-stated section. When the output is notably longer than the chunk
+        // AND mostly overlaps it, the model re-stated the chunk: use the input.
+        let overlap = validator::longest_common_substring(chunk, &r.text);
+        if r.text.len() > chunk.len() / 10 && overlap.len() > chunk.len() * 7 / 10 {
+            tracing::warn!(
+                chunk_len = chunk.len(),
+                out_len = r.text.len(),
+                "partial echo detected in split chunk; using input for this chunk"
+            );
+            full.push_str(chunk);
+        } else {
+            full.push_str(&r.text);
+        }
+        any_transformed |= r.transformed;
+        total_latency += r.metrics.latency_ms;
+    }
+    TransformResult {
+        text: full,
+        transformed: any_transformed,
+        metrics: TransformMetrics {
+            latency_ms: total_latency,
+            fell_back: !any_transformed,
+            failure: None,
+            skip_reason: None,
+        },
+        input_text: None,
+    }
+}
+
 /// Transforms a single (already <= [`super::splitter::MAX_CHUNK_WORDS`] word)
-/// chunk. This is the original single-pass body.
-fn run_single_chunk(
+/// chunk. This is the original single-pass body. `list_intent` is decided on
+/// the whole take, so a chunk of a spoken list keeps its list shape.
+pub(super) fn run_single_chunk(
     provider: &dyn crate::llm::InferenceProvider,
     transform: &TransformDefinition,
     protected_input: &str,
     ctx: &PromptContext,
     on_token: &mut Option<&mut dyn FnMut(&str)>,
+    list_intent: bool,
 ) -> TransformResult {
     let started = std::time::Instant::now();
     // S1-mini is fine-tuned for *transcript polish*; its behavior lives in the
@@ -799,7 +1039,7 @@ fn run_single_chunk(
             input_text: Some(protected_input.to_string()),
         };
     }
-    let mut outcome = if is_card_cleanup {
+    let outcome = if is_card_cleanup {
         // Card-faithful cleanup: S1-mini (control-line protocol) and
         // SpeakoFlow Mini (fixed-prompt protocol) both land on the same
         // validator; only the messages + system prompt differ.
@@ -827,19 +1067,7 @@ fn run_single_chunk(
         match run_result {
             Ok(cleaned) => {
                 let cleaned = if is_qwen2b_polish {
-                    // A list comes from the speaker, not from the setting:
-                    // `[Structure: lists]` only permits one. The live 2B
-                    // bulleted every multi-sentence take and put a leading
-                    // "- " on single requests (2026-11-30), so the shape is
-                    // enforced here instead of trusted to the model.
-                    let lists_wanted = ctx.s1_control.structure == S1Structure::Lists
-                        && super::list_shape::has_list_intent(protected_input);
-                    let shaped = if lists_wanted {
-                        super::list_shape::apply_list_style(&cleaned, ctx.list_style)
-                    } else {
-                        super::list_shape::strip_stray_dash_markers(&prose_from_bullets(&cleaned))
-                    };
-                    capitalize_leads(&shaped)
+                    shape_qwen2b_output(&cleaned, ctx, list_intent)
                 } else if is_qwen08_polish {
                     qwen08_polish_postprocess(&cleaned, ctx)
                 } else {
@@ -1048,6 +1276,18 @@ fn run_single_chunk(
             }
         }
     };
+    finish_polish_text(outcome, transform, ctx, list_intent)
+}
+
+/// The deterministic formatting every Polish result gets, model output or
+/// fallback alike: spoken lists, the user's list marker, punctuation
+/// sanitation, and (on accepted output) agreement and sentence casing.
+fn finish_polish_text(
+    mut outcome: TransformResult,
+    transform: &TransformDefinition,
+    ctx: &PromptContext,
+    list_intent: bool,
+) -> TransformResult {
     // Deterministic spoken-list formatting for the polish transforms: a
     // spoken enumeration must render as points whether or not the model
     // cooperates (a fixed training template cannot carry a list rule, and the
@@ -1061,7 +1301,7 @@ fn run_single_chunk(
         outcome.text = format_spoken_lists(&outcome.text);
         // A stray leading "- " (or one glued after a sentence end) on a
         // take the speaker never enumerated is a model slip, not a list.
-        if outcome.transformed && !super::list_shape::has_list_intent(protected_input) {
+        if outcome.transformed && !list_intent {
             outcome.text = super::list_shape::strip_stray_markers_outside_lists(&outcome.text);
         }
         // Lists render in the marker the user chose. The spoken-list pass
@@ -2154,11 +2394,15 @@ mod tests {
         assert!(result.transformed);
     }
 
-    /// The 0.8B override travels at the USER message tail (the placement the
-    /// live probes proved the model reads); the lean system prompt stays
-    /// byte-stable so the KV prefix cache keeps working.
+    /// The 0.8B override travels in the system prompt, scoped to wording by
+    /// [`super::super::prompt::OVERRIDE_FIDELITY`]. The owner replay
+    /// (2026-11-30) proved the old user-tail placement made the 0.8B write the
+    /// instruction into its output on 56 of 59 long takes; the transcript
+    /// message now carries only the control line and the transcript. The
+    /// British-spelling override still applies through the deterministic
+    /// fallback.
     #[test]
-    fn qwen08_override_goes_to_the_user_tail() {
+    fn qwen08_override_goes_to_the_system_prompt_not_the_transcript() {
         let rec = Qwen08Recorder::default();
         let input = "they was ready to go so i told them to start the meeting now";
         let ctx = PromptContext {
@@ -2168,17 +2412,17 @@ mod tests {
         let result = run_transform_blocking(&rec, &polish(), input, &ctx, &mut None);
 
         let (system, user) = rec.stream.lock().unwrap().clone();
-        assert_eq!(
-            system.as_deref(),
-            Some(super::super::prompt::QWEN08_POLISH_SYSTEM_PROMPT),
-            "the override must not touch the system prompt"
-        );
+        let system = system.expect("system prompt must be captured");
+        assert!(system.starts_with(super::super::prompt::QWEN08_POLISH_SYSTEM_PROMPT));
+        assert!(system.contains("Always use British spelling."));
+        assert!(system.contains(super::super::prompt::OVERRIDE_FIDELITY));
         let user = user.expect("user message must be captured");
         assert!(user.starts_with("[Styling: semi-formal]"));
         assert!(
-            user.ends_with("\n\nExtra instruction from the user: Always use British spelling."),
-            "the override must sit at the user tail: {user}"
+            !user.contains("British"),
+            "the override must not sit in the transcript message: {user}"
         );
+        assert!(user.ends_with(input));
         assert!(result.transformed);
     }
 

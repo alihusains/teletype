@@ -116,6 +116,10 @@ pub type DeviceErrorFlag = Arc<AtomicBool>;
 const RESERVE_SECS: usize = 30;
 /// How often the level meter is updated.
 const LEVEL_INTERVAL: Duration = Duration::from_millis(33);
+/// How long the end of a take waits for the DFN3 detection worker to drain
+/// its queued frames into the frame callback. A worker that keeps up with
+/// real time has at most a few callback frames queued.
+const DFN3_DRAIN_BUDGET: Duration = Duration::from_millis(1_000);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InputDevice {
@@ -165,10 +169,11 @@ pub struct Captured {
 /// from it. Returns the number of samples to keep; the caller slices
 /// `&samples[..trim_trailing_silence(&samples)]`.
 ///
-/// Deterministic (no ML): the ML VAD that P1.11 used is dead in
-/// `silero-vad-pure` 0.1.1 (its `process()` omits Silero's 64-sample input
-/// context, so every probability is near zero; upstream issue #1), which made
-/// the P1.11 trim a silent no-op. This pass replaces it with an energy scan.
+/// Deterministic (no ML). It was written while the ML VAD that P1.11 used was
+/// dead in `silero-vad-pure` 0.1.1 (its `process()` omitted Silero's 64-sample
+/// input context, so every probability was near zero; upstream issue #1).
+/// VAD-1 fixed that in the vendored crate, so the P1.11 VAD trim now runs
+/// first and this energy scan is a second, end-only pass.
 ///
 /// Two-threshold scan, calibrated on the two confirmed ASRHALL-1 recordings
 /// (a quiet take, peak ~0.027, whose "silent" tail still carried noise bursts
@@ -664,6 +669,11 @@ fn run_capture(
     let Some(mut stream) = stream else {
         return;
     };
+    // The DFN3 detection worker, when the split pipeline runs. Joined after
+    // the stream is dropped so every captured frame has reached `on_frame`
+    // (the streaming take, the recovery spool) before the take is handed
+    // back; see the join below.
+    let mut dfn3_worker: Option<thread::JoinHandle<()>> = None;
 
     // Plan §5.5 split: when a DFN3 slot is provided, the callback buffers
     // RAW audio (the ASR path is untouched by the noise mode) and a
@@ -690,6 +700,7 @@ fn run_capture(
             let _ = ready_tx.send(Err(dfn3_start_error("detection worker did not start")));
             return;
         }
+        dfn3_worker = worker;
         let w_cb: FrameCb = Some(Box::new(move |mono: &[f32]| {
             // A full queue means the worker is behind (DFN3 inference
             // slower than real time); dropping the frame is the only
@@ -800,6 +811,13 @@ fn run_capture(
     }
     let _ = ready_tx.send(Ok(sample_rate));
 
+    // The take is resampled to 16 kHz WHILE it records, so the release only
+    // pays for the last partial chunk (see `IncrementalResampler`). `fed` is
+    // how much of the raw buffer has been pushed so far. A rate rubato
+    // rejects leaves `incremental` empty and the take ends with an empty
+    // resample, exactly as `resample_to_target` returning `None` did.
+    let mut incremental = IncrementalResampler::new(sample_rate);
+    let mut fed: usize = 0;
     loop {
         match stop_rx.recv_timeout(LEVEL_INTERVAL / 2) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -808,12 +826,49 @@ fn run_capture(
                 if bits != NO_LEVEL {
                     on_level(f32::from_bits(bits));
                 }
+                if let Some(r) = incremental.as_mut() {
+                    feed_incremental(r, &buffer, &mut fed);
+                }
             }
         }
     }
 
-    let raw = buffer.lock().map(|b| b.clone()).unwrap_or_default();
-    let resampled = resample_to_target(&raw, sample_rate).unwrap_or_default();
+    // Drop the stream BEFORE the final resample: the stream owns the frame
+    // callback (and, with DFN3, the channel that keeps the detection worker
+    // and its callback alive), and that callback holds the recovery spool's
+    // writer handle. While it lived, the spool writer could not drain, so
+    // the controller's bounded spool join timed out on every long take
+    // ("spool: writer did not drain within 500 ms") and left the take's raw
+    // audio on disk. Dropping it here also stops appends to `buffer`, so
+    // the copy below is the final take.
+    drop(stream);
+    // With the stream gone the DFN3 channel is closed: the worker drains the
+    // frames still queued into `on_frame` and exits. Wait for that (bounded)
+    // so the caller never takes the streaming state while the last frames
+    // of the take are still in flight. The old whole-take resample happened
+    // to cover this window; the incremental resample no longer does.
+    if let Some(worker) = dfn3_worker.take() {
+        let deadline = Instant::now() + DFN3_DRAIN_BUDGET;
+        while !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        if worker.is_finished() {
+            let _ = worker.join();
+        } else {
+            tracing::warn!(
+                "[audio] dfn3 detection worker still draining after {} ms; handing the take back",
+                DFN3_DRAIN_BUDGET.as_millis()
+            );
+        }
+    }
+
+    let resampled = match incremental {
+        Some(mut r) => {
+            feed_incremental(&mut r, &buffer, &mut fed);
+            r.finish()
+        }
+        None => Vec::new(),
+    };
     let duration_secs = resampled.len() as f64 / TARGET_SAMPLE_RATE as f64;
     let peak = resampled.iter().fold(0f32, |p, &s| p.max(s.abs()));
     let _ = done_tx.send(Captured {
@@ -821,6 +876,19 @@ fn run_capture(
         samples: resampled,
         duration_secs,
     });
+}
+
+/// Pushes the raw samples appended to `buffer` since the last call into the
+/// take's incremental resampler. The new samples are copied out under the
+/// lock and resampled after it is released, so the real-time audio
+/// callback (which appends under the same lock) never waits on the FFT.
+fn feed_incremental(resampler: &mut IncrementalResampler, buffer: &Buf, fed: &mut usize) {
+    let fresh: Vec<f32> = match buffer.lock() {
+        Ok(b) if b.len() > *fed => b[*fed..].to_vec(),
+        _ => return,
+    };
+    *fed += fresh.len();
+    resampler.push(&fresh);
 }
 
 /// The DFN3 detection worker (plan §5.5): runs each captured frame through
@@ -1003,52 +1071,103 @@ pub fn resample_to_target(raw: &[f32], from_rate: u32) -> Option<Vec<f32>> {
     if raw.is_empty() {
         return Some(Vec::new());
     }
-    if from_rate == TARGET_SAMPLE_RATE {
-        return Some(raw.to_vec());
-    }
+    let mut resampler = IncrementalResampler::new(from_rate)?;
+    resampler.push(raw);
+    Some(resampler.finish())
+}
 
-    // Ratio = output_rate / input_rate (rubato's convention).
-    let ratio = TARGET_SAMPLE_RATE as f64 / from_rate as f64;
+/// [`resample_to_target`] spread over the take: the capture thread pushes
+/// the raw device-rate buffer as it grows, full resampler chunks are
+/// processed immediately, and [`finish`](Self::finish) only has the last
+/// partial chunk left when the key is released.
+///
+/// The output is identical to one [`resample_to_target`] call over the whole
+/// buffer (that function is implemented on top of this type): the chunk
+/// sequence the resampler sees does not depend on how the input was split
+/// across `push` calls. Before this, the whole take was resampled after the
+/// release, which put about 37 ms per second of audio on the release-to-paste
+/// path in a debug build (2.2 s for a 60 s take) and about 1 ms per second
+/// in an optimised one.
+pub struct IncrementalResampler {
+    /// `None` at 16 kHz: the samples pass through unchanged.
+    imp: Option<Impl>,
+    /// Pushed input that does not fill a resampler chunk yet.
+    carry: Vec<f32>,
+    output: Vec<f32>,
+}
 
-    let mut resampler = if from_rate.is_multiple_of(TARGET_SAMPLE_RATE) {
-        Impl::Fft(
-            FftFixedIn::<f32>::new(from_rate as usize, TARGET_SAMPLE_RATE as usize, 4_800, 4, 1)
+impl IncrementalResampler {
+    /// A resampler from `from_rate` to 16 kHz. `None` when rubato rejects
+    /// the rate (the same condition under which [`resample_to_target`]
+    /// returns `None`).
+    pub fn new(from_rate: u32) -> Option<Self> {
+        let imp = if from_rate == TARGET_SAMPLE_RATE {
+            None
+        } else if from_rate.is_multiple_of(TARGET_SAMPLE_RATE) {
+            Some(Impl::Fft(
+                FftFixedIn::<f32>::new(
+                    from_rate as usize,
+                    TARGET_SAMPLE_RATE as usize,
+                    4_800,
+                    4,
+                    1,
+                )
                 .ok()?,
-        )
-    } else {
-        Impl::Sinc(
-            SincFixedIn::<f32>::new(
-                ratio,
-                2.0, // max_resample_ratio_relative
-                SincInterpolationParameters {
-                    sinc_len: 128,
-                    f_cutoff: 0.95,
-                    interpolation: SincInterpolationType::Linear,
-                    oversampling_factor: 128,
-                    window: WindowFunction::BlackmanHarris2,
-                },
-                4096, // chunk_size (output frames per call)
-                1,    // nbr_channels
-            )
-            .ok()?,
-        )
-    };
-
-    let mut output = Vec::new();
-    let mut input_offset = 0;
-
-    while let Some(chunk_len) = resampler.chunk_len(raw.len(), input_offset) {
-        output.extend(resampler.process(&raw[input_offset..input_offset + chunk_len]));
-        input_offset += chunk_len;
+            ))
+        } else {
+            // Ratio = output_rate / input_rate (rubato's convention).
+            let ratio = TARGET_SAMPLE_RATE as f64 / from_rate as f64;
+            Some(Impl::Sinc(
+                SincFixedIn::<f32>::new(
+                    ratio,
+                    2.0, // max_resample_ratio_relative
+                    SincInterpolationParameters {
+                        sinc_len: 128,
+                        f_cutoff: 0.95,
+                        interpolation: SincInterpolationType::Linear,
+                        oversampling_factor: 128,
+                        window: WindowFunction::BlackmanHarris2,
+                    },
+                    4096, // chunk_size (output frames per call)
+                    1,    // nbr_channels
+                )
+                .ok()?,
+            ))
+        };
+        Some(Self {
+            imp,
+            carry: Vec::new(),
+            output: Vec::new(),
+        })
     }
 
-    if input_offset < raw.len() {
-        if let Some(mut tail) = resampler.process_partial(&raw[input_offset..]) {
-            output.append(&mut tail);
+    /// Appends device-rate samples and resamples every full chunk now held.
+    pub fn push(&mut self, samples: &[f32]) {
+        let Some(imp) = self.imp.as_mut() else {
+            self.output.extend_from_slice(samples);
+            return;
+        };
+        self.carry.extend_from_slice(samples);
+        let mut offset = 0;
+        while let Some(chunk_len) = imp.chunk_len(self.carry.len(), offset) {
+            self.output
+                .extend(imp.process(&self.carry[offset..offset + chunk_len]));
+            offset += chunk_len;
         }
+        self.carry.drain(..offset);
     }
 
-    Some(output)
+    /// Resamples the trailing partial chunk and returns the whole take.
+    pub fn finish(mut self) -> Vec<f32> {
+        if let Some(imp) = self.imp.as_mut() {
+            if !self.carry.is_empty() {
+                if let Some(mut tail) = imp.process_partial(&self.carry) {
+                    self.output.append(&mut tail);
+                }
+            }
+        }
+        self.output
+    }
 }
 
 /// Stateful device-rate -> 16 kHz resampler for the capture frame callback.
@@ -1818,6 +1937,102 @@ mod tests {
         let mid = &out[out.len() / 8..out.len() * 7 / 8];
         let mean = mid.iter().sum::<f32>() / mid.len() as f32;
         assert!((mean - 0.5).abs() < 1e-2, "mean {mean}");
+    }
+
+    /// The pre-incremental `resample_to_target`, verbatim: one resampler,
+    /// full chunks from the start, then the partial remainder. The oracle
+    /// for the split-invariance test below.
+    fn one_shot_oracle(raw: &[f32], from_rate: u32) -> Vec<f32> {
+        if from_rate == TARGET_SAMPLE_RATE {
+            return raw.to_vec();
+        }
+        let Some(mut r) = IncrementalResampler::new(from_rate) else {
+            return Vec::new();
+        };
+        let imp = r.imp.as_mut().expect("non-16k rate has a resampler");
+        let mut output = Vec::new();
+        let mut input_offset = 0;
+        while let Some(chunk_len) = imp.chunk_len(raw.len(), input_offset) {
+            output.extend(imp.process(&raw[input_offset..input_offset + chunk_len]));
+            input_offset += chunk_len;
+        }
+        if input_offset < raw.len() {
+            if let Some(mut tail) = imp.process_partial(&raw[input_offset..]) {
+                output.append(&mut tail);
+            }
+        }
+        output
+    }
+
+    /// Latency fix: the capture thread now resamples the take while it
+    /// records, pushing whatever the device appended since the last tick.
+    /// The 16 kHz take must be bit-identical to resampling the whole buffer
+    /// once after the release, whatever the push sizes were, or the ASR
+    /// input (and so the transcript) would change.
+    #[test]
+    fn incremental_resample_is_bit_identical_to_one_shot_for_any_push_split() {
+        for rate in [48_000u32, 44_100, 16_000, 96_000] {
+            // 7.3 s of a two-tone signal with a little pseudo-noise.
+            let n = (rate as f64 * 7.3) as usize;
+            let raw: Vec<f32> = (0..n)
+                .map(|i| {
+                    let t = i as f32 / rate as f32;
+                    0.3 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                        + 0.1 * (2.0 * std::f32::consts::PI * 3_100.0 * t).sin()
+                        + ((i * 7919) % 101) as f32 / 10_100.0
+                })
+                .collect();
+            let expected = one_shot_oracle(&raw, rate);
+            assert_eq!(
+                resample_to_target(&raw, rate).unwrap(),
+                expected,
+                "{rate} Hz"
+            );
+            // Irregular pushes: callback-sized frames, a tick's worth, a
+            // single sample, and an empty push.
+            for sizes in [
+                &[128usize, 4_800, 1, 0, 511, 9_999][..],
+                &[1usize][..],
+                &[96_000usize][..],
+            ] {
+                let mut r = IncrementalResampler::new(rate).unwrap();
+                let mut at = 0;
+                let mut k = 0;
+                while at < raw.len() {
+                    let len = sizes[k % sizes.len()].min(raw.len() - at);
+                    r.push(&raw[at..at + len]);
+                    at += len;
+                    k += 1;
+                    if sizes == [1usize] && at > 50_000 {
+                        // Keep the one-sample split fast: finish in one push.
+                        r.push(&raw[at..]);
+                        at = raw.len();
+                    }
+                }
+                assert_eq!(r.finish(), expected, "{rate} Hz, push sizes {sizes:?}");
+            }
+        }
+    }
+
+    /// The capture loop's feeder copies only what the device appended since
+    /// the last tick, so a buffer fed in several ticks resamples exactly as
+    /// the whole buffer would.
+    #[test]
+    fn feed_incremental_pushes_only_new_samples() {
+        let raw: Vec<f32> = (0..48_000 * 3)
+            .map(|i| ((i % 480) as f32 / 480.0) - 0.5)
+            .collect();
+        let buffer: Buf = Arc::new(Mutex::new(Vec::new()));
+        let mut r = IncrementalResampler::new(48_000).unwrap();
+        let mut fed = 0usize;
+        for chunk in raw.chunks(7_000) {
+            buffer.lock().unwrap().extend_from_slice(chunk);
+            feed_incremental(&mut r, &buffer, &mut fed);
+            assert_eq!(fed, buffer.lock().unwrap().len());
+        }
+        // A tick with nothing new is a no-op.
+        feed_incremental(&mut r, &buffer, &mut fed);
+        assert_eq!(r.finish(), one_shot_oracle(&raw, 48_000));
     }
 
     #[test]
@@ -2791,10 +3006,10 @@ mod tests {
         );
     }
 
-    // ASRHALL-1: energy-based trailing-silence trim. The ML VAD that P1.11
-    // relied on is dead (silero-vad-pure 0.1.1 omits the 64-sample context,
-    // upstream issue #1), so this deterministic pass is what actually removes
-    // the silent tail before the final decode.
+    // ASRHALL-1: energy-based trailing-silence trim. Written while the ML VAD
+    // that P1.11 relied on was dead (silero-vad-pure 0.1.1 omitted the
+    // 64-sample context; fixed in the vendored crate by VAD-1). It now runs
+    // after the VAD trim as a second, end-only pass.
     mod trailing_trim {
         use super::*;
 

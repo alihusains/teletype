@@ -5966,8 +5966,6 @@ dependencies = [
 [[package]]
 name = "silero-vad-pure"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0abf30794e6660d518ea199048c484d0e72b0f80f398b462b0e59bccae6fff9"
 dependencies = [
  "matrixmultiply",
 ]
@@ -6944,14 +6942,17 @@ name = "teletype-eval"
 version = "0.3.0"
 dependencies = [
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "symphonia",
  "teletype-apple",
  "teletype-core",
  "teletype-fluid",
+ "teletype-inference",
  "teletype-speech",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

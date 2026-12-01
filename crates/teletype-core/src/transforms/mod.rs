@@ -3,6 +3,7 @@
 pub mod agreement;
 pub mod backtrack;
 pub mod capitalization;
+pub mod chunked;
 pub mod engine;
 mod fact_check;
 pub mod families;

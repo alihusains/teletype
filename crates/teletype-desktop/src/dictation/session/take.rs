@@ -539,7 +539,14 @@ impl Session {
             resolve_speech_model(settings, &app.state::<AppState>().models_dir);
         let language = self.effective_language(kind);
         let vad = match VadDetector::silero_16k() {
-            Ok(vad) => vad,
+            Ok(mut vad) => {
+                // VAD-1: this detector only supplies per-chunk probabilities
+                // to the segmenter. It must never "fire": a fired detector
+                // stops scoring, and its stale silence score would make the
+                // pause-aware segmenter cut mid-word for the rest of the take.
+                vad.set_silence_duration(Duration::MAX);
+                vad
+            }
             Err(e) => {
                 crate::log_entry(
                     crate::LogLevel::Warn,
@@ -597,7 +604,11 @@ impl Session {
         Some(Arc::new(Mutex::new(Some(StreamingTake {
             buf16: Vec::new(),
             base_offset: 0,
-            segmenter: Segmenter::with_rate(SegmenterConfig::default(), 16_000),
+            // VAD-1: with a working VAD the segmenter cuts at the first
+            // real pause after 6 s (contiguous segments, cut mid-pause)
+            // instead of forcing a cut near the 12 s cap.
+            segmenter: Segmenter::with_rate(SegmenterConfig::default(), 16_000)
+                .with_pause_policy(teletype_core::segmenter::PausePolicy::default()),
             vad,
             carry: Vec::new(),
             last_commit_end: 0,
@@ -609,11 +620,12 @@ impl Session {
     /// P4: the capture-thread frame callback. Resamples the device-rate
     /// frame to 16 kHz ONCE, in 100 ms blocks ([`BlockResampler`]), and
     /// shares the result between the escape-recovery spool, the streaming
-    /// take state (when streaming is on), and the per-frame VAD flag
-    /// collector (Phase 5.7). The auto-stop detector is fed the
-    /// DEVICE-rate frame exactly as before (its own 512-sample carry
-    /// inside `push_frame` plus `set_sample_rate` for wall-clock timing),
-    /// and the `None`-drop-on-fire behavior is preserved.
+    /// take state (when streaming is on), the per-frame VAD flag
+    /// collector (Phase 5.7), and the auto-stop detector. VAD-1: the
+    /// detector gets the 16 kHz frame too. It used to get the DEVICE-rate
+    /// frame (48 kHz on most Macs), which Silero's 16 kHz weights score as
+    /// noise; `push_frame` still carries the 512-sample remainder, and the
+    /// `None`-drop-on-fire behavior is preserved.
     ///
     /// `rate_slot` is the slot the audio layer publishes the device's
     /// native rate into before the first frame. The callback owns one
@@ -651,9 +663,8 @@ impl Session {
             .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(None)));
         Some(Box::new(move |frame| {
             // F-02: resample ONCE at the top, in 100 ms blocks, and reuse
-            // the result for the spool, the streaming feed, and the flag
-            // collector. The auto-stop detector still gets the DEVICE-rate
-            // frame below (its own carry), so its semantics are unchanged.
+            // the result for the spool, the streaming feed, the flag
+            // collector and (VAD-1) the auto-stop detector.
             let r16: Vec<f32> = {
                 let r = rate_cb.load(std::sync::atomic::Ordering::Relaxed);
                 if r == 0 {
@@ -673,7 +684,8 @@ impl Session {
                     w.write(&r16);
                 }
             }
-            // VAD auto-stop: semantics unchanged from before P4.
+            // VAD auto-stop on the 16 kHz audio Silero expects (VAD-1).
+            // Until the rate is known `r16` is empty and nothing is fed.
             let mut last_prob = 0.0f32;
             let event = {
                 let mut guard = vad_cb
@@ -681,12 +693,8 @@ impl Session {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match guard.as_mut() {
                     Some(d) => {
-                        // First frame: latch the real feed rate.
-                        let r = rate_cb.load(std::sync::atomic::Ordering::Relaxed);
-                        if r > 0 {
-                            d.set_sample_rate(r);
-                        }
-                        let ev = d.push_frame(frame);
+                        d.set_sample_rate(16_000);
+                        let ev = d.push_frame(&r16);
                         last_prob = d.last_probability();
                         ev
                     }
@@ -1181,9 +1189,24 @@ impl Session {
             }
         });
         // Clean stop: the take finished (or was cancelled), so the recovery
-        // spool is no longer needed — delete it.
+        // spool is no longer needed, so delete it. Off the controller thread:
+        // `complete` joins the spool writer (bounded at 500 ms), and that
+        // join used to sit on the release-to-paste path before the
+        // transcribe worker was even spawned. Each take's spool is its own
+        // file, so a background completion cannot race the next take.
         if let Some(spool) = self.spool.take() {
-            spool.complete();
+            let spawned = thread::Builder::new()
+                .name("teletype-spool-complete".into())
+                .spawn(move || spool.complete());
+            if let Err(e) = spawned {
+                // Without a thread the spool is dropped un-completed; its
+                // file stays on disk for later recovery, the same outcome
+                // as a writer that did not drain in time.
+                crate::log_entry(
+                    crate::LogLevel::Warn,
+                    format!("spool: could not start completion thread: {e}"),
+                );
+            }
         }
         // Phase 5.6: put the output volume back (and re-send the media
         // key). Runs on EVERY stop path — clean release, cancel, and the
@@ -1451,6 +1474,11 @@ impl Session {
                         let _ = tx.send(Event::WorkerStarted { session });
                         exit_guard = exit_guard.with_test_events(tx.clone());
                     }
+                    // Release-path stage mark: how long the audio layer took to
+                    // hand the take back, and the prep before the ASR starts.
+                    // Logged once per take; the trace's `t_asr_start` is the
+                    // end of this window.
+                    let release_prep_started = std::time::Instant::now();
                     let captured = match recording.finish() {
                         Ok(c) => c,
                         Err(e) => {
@@ -1475,6 +1503,7 @@ impl Session {
                             return;
                         }
                     };
+                    let audio_finish_ms = release_prep_started.elapsed().as_millis();
                     if let Some(message) = take_failure(&captured) {
                         exit_guard.terminal(Event::Transcribed {
                             session,
@@ -1539,6 +1568,14 @@ impl Session {
                     );
                     let take_audio: Option<std::sync::Arc<[f32]>> =
                         save_recordings.then(|| std::sync::Arc::from(&asr_samples[..]));
+                    crate::log_entry_ms(
+                        crate::LogLevel::Info,
+                        format!(
+                            "release prep: audio finish {audio_finish_ms} ms, {} samples",
+                            asr_samples.len()
+                        ),
+                        release_prep_started.elapsed().as_millis() as u64,
+                    );
                     let transcribe_started = std::time::Instant::now();
                     // P0.2: ASR start/end on the same monotonic clock as every
                     // other stage mark.
@@ -1700,8 +1737,13 @@ impl Session {
                             }
                             // CMD-PIPELINE-REPAIR C: the streaming terminal
                             // must carry the take's real 16 kHz PCM; the
-                            // command decider's VAD gate needs it.
-                            let streaming_pcm = trim_silence_vad(&asr_samples);
+                            // command decider's VAD gate needs it. Handed
+                            // over untrimmed: the VAD trim runs on the
+                            // pipeline worker only for a Command take (see
+                            // `TakePcm`), not on every long dictation.
+                            let streaming_pcm = TakePcm::Untrimmed(asr_samples);
+                            #[cfg(test)]
+                            let test_pcm = test_events.is_some().then(|| streaming_pcm.clone());
                             exit_guard.terminal(Event::Transcribed {
                                 session,
                                 transcript: outcome,
@@ -1710,7 +1752,7 @@ impl Session {
                                 asr_end_us,
                                 device_lost: device_lost_ms > 0,
                                 device_lost_ms,
-                                pcm: Some(streaming_pcm.to_vec()),
+                                pcm: Some(streaming_pcm),
                                 losses,
                                 take_audio,
                                 segment_polished,
@@ -1726,7 +1768,7 @@ impl Session {
                                     asr_end_us,
                                     device_lost: device_lost_ms > 0,
                                     device_lost_ms,
-                                    pcm: Some(streaming_pcm.to_vec()),
+                                    pcm: test_pcm,
                                     losses: None,
                                     take_audio: None,
                                     segment_polished: false,
@@ -1741,13 +1783,22 @@ impl Session {
                     }
                     // P1.11: trim leading/trailing silence beyond 150 ms before
                     // the final decode (faster decode, fewer hallucinations).
-                    let trimmed = trim_silence_vad(&asr_samples);
                     // F-70: when the VAD finds no speech at all, skip the ASR
                     // decode entirely (Whisper-class models hallucinate filler on
                     // silence). The gate is advisory for faint audio: a take
                     // whose peak sits above the energy floor still decodes, so
-                    // whispered speech is not dropped.
-                    let speech_probe = vad_speech_probe(&asr_samples);
+                    // whispered speech is not dropped. The gate and the trim
+                    // share ONE Silero pass over the take (they used to run
+                    // the model twice, back to back).
+                    let vad_scan = vad_speech_scan(&asr_samples);
+                    let trimmed = match &vad_scan {
+                        Some(scan) => trim_silence_vad_from_scan(&asr_samples, scan),
+                        None => &asr_samples[..],
+                    };
+                    let speech_probe = vad_scan
+                        .as_ref()
+                        .map(VadScan::speech_chunks)
+                        .unwrap_or_default();
                     // Headless test path: a scripted ASR outcome replaces the
                     // whole decode, so the no-speech gate must not drop the
                     // take first (the test audio is synthetic and the Silero
@@ -1794,10 +1845,11 @@ impl Session {
                             ),
                         );
                     }
-                    // ASRHALL-1: the VAD trim above is a no-op while the silero
-                    // engine is broken, so also apply the deterministic energy
-                    // trim. It cuts the silent tail that ASR engines hallucinate
-                    // over, and only ever trims from the end.
+                    // ASRHALL-1: the deterministic energy trim runs after the
+                    // VAD trim. It was the only working trim while the Silero
+                    // engine was dead (no 64-sample context, fixed in VAD-1);
+                    // it stays as a second, end-only pass for a noisy tail the
+                    // VAD still calls speech.
                     let vad_trimmed = trimmed;
                     let keep = teletype_core::audio::trim_trailing_silence(vad_trimmed);
                     let trimmed = &vad_trimmed[..keep];
@@ -2245,7 +2297,7 @@ impl Session {
                         asr_end_us,
                         device_lost: device_lost_ms > 0,
                         device_lost_ms,
-                        pcm: Some(trimmed.to_vec()),
+                        pcm: Some(TakePcm::Trimmed(trimmed.to_vec())),
                         losses: None,
                         take_audio,
                         segment_polished: false,
@@ -2263,7 +2315,7 @@ impl Session {
                             asr_end_us,
                             device_lost: device_lost_ms > 0,
                             device_lost_ms,
-                            pcm: Some(trimmed.to_vec()),
+                            pcm: Some(TakePcm::Trimmed(trimmed.to_vec())),
                             losses: None,
                             take_audio: None,
                             segment_polished: false,

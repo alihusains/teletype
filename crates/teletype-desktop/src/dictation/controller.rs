@@ -79,8 +79,10 @@ pub enum Event {
         /// final transcribe consumed). Empty when the take had no audio
         /// (audio finish failed). The command decider classifies
         /// this audio; `None`/empty PCM degrades to the transcript-only
-        /// fallback (the Needle/LLM deciders ignore PCM anyway).
-        pcm: Option<Vec<f32>>,
+        /// fallback (the Needle/LLM deciders ignore PCM anyway). The
+        /// streaming path hands it over untrimmed and the pipeline worker
+        /// trims it only for a Command take (see [`TakePcm`]).
+        pcm: Option<TakePcm>,
         /// T10b: the streaming take's word-loss accounting (T03). `None`
         /// when the take had no committer (whole-take fallback path).
         losses: Option<crate::committer::CommitterFailureReport>,

@@ -16,7 +16,18 @@ members = [
 exclude = [
     "crates/teletype-core/fuzz",
     "crates/teletype-inference/fuzz",
+    # Vendored third-party crate, patched in below; not a workspace member
+    # (keeps it out of `clippy --workspace -D warnings` and workspace lints).
+    "vendor/silero-vad-pure",
 ]
+
+# VAD-1: silero-vad-pure 0.1.1 feeds Silero v6 the bare 512-sample window
+# without the 64-sample context the model was trained on, so it scores real
+# speech near zero (max 0.16 on the eval corpus). The vendored copy carries the
+# context; see vendor/silero-vad-pure/Cargo.toml. Remove this once upstream
+# ships the fix.
+[patch.crates-io]
+silero-vad-pure = { path = "vendor/silero-vad-pure" }
 
 [workspace.package]
 version = "0.3.0"
@@ -59,6 +70,34 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # inlining is not worth a binary that cannot link on release day.
 lto = false
 codegen-units = 1
+
+# Dev-profile build speed for the audio math (VAD-1, task 4). An unoptimised
+# Silero pass ran ~11 s per 60 s of audio in `cargo test`, which made the dev
+# app and every VAD test crawl. Optimising only these leaf DSP crates keeps
+# our own code debuggable while the hot loops run at release speed. Each
+# override applies only when the crate is in the graph.
+[profile.dev.package.silero-vad-pure]
+opt-level = 3
+
+# Silero's matrix multiply (the `matrixmultiply` sgemm backend).
+[profile.dev.package.matrixmultiply]
+opt-level = 3
+
+[profile.dev.package.rubato]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.transpose]
+opt-level = 3
+
+# RNNoise port used by the Smart noise-reduction path.
+[profile.dev.package.nnnoiseless]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

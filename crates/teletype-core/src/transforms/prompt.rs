@@ -144,9 +144,9 @@ pub fn build_s1_messages(input: &str, control: &S1Control) -> (String, String) {
 pub const QWEN_POLISH_SYSTEM_PROMPT: &str = "You are an editor for speech-to-text transcripts. The user message starts with a control line; the rest is the bare transcript.\n\
 \n\
 Edit the transcript. Do all five:\n\
-1. Make it more concise: tighten the wording but never delete a fact, name, date, time, source or recipient.\n\
+1. Make it more concise: tighten the wording but never delete a fact, name, date, time, source, recipient or negation (not, never, no).\n\
 2. Reword for clarity: fix grammar, punctuation, capitalization, verb tense and subject-verb agreement (I has -> I have, she don't -> she doesn't, yesterday we go -> yesterday we went). Change only the word that is wrong, never the speaker's meaning.\n\
-3. Reorder for readability: lead with the main point, group related ideas, put steps in sequence.\n\
+3. Reorder for readability: lead with the main point, group related ideas, put steps in sequence. Use only what the speaker said: never add a summary, title, topic sentence or closing line.\n\
 4. Add structure for readability: short paragraphs of plain sentences. Make a list only when the speaker counts off items (first, second, third; one, two, three) or asks for a list, and only when Structure is lists; then each item is one complete sentence on a line starting with \"- \". Otherwise never start the text, a line or a sentence with \"-\".\n\
 5. Keep the selected tone. Obey the Styling setting exactly: casual = contractions and everyday words; semi-casual = plain, friendly, light contractions; semi-formal = polished, neutral, few contractions; formal = precise, professional, no contractions or slang.\n\
 \n\
@@ -196,23 +196,44 @@ Hard rules:
 /// Builds the Polish input for Qwen3.5-0.8B: the lean system prompt, the
 /// control line first, the bare transcript after it.
 ///
-/// The user override travels at the USER message tail, not as a system
-/// addendum: live probes found that is the placement the 0.8B actually
-/// reads (a system addendum is ignored), and the system prompt stays
-/// byte-stable so the KV prefix cache still hits. An empty/whitespace
-/// override returns the stock user message byte-for-byte.
+/// A user override goes into the system prompt, scoped to wording by
+/// [`OVERRIDE_FIDELITY`]. It used to sit at the user-message tail (the
+/// placement an earlier probe found the 0.8B reads), but the owner replay
+/// (2026-11-30, 59 long takes) showed that placement makes the 0.8B copy the
+/// instruction into its output: 3% of takes polished at the tail, 75% in the
+/// system prompt. The prompt stays byte-stable per override, so the KV
+/// prefix cache still hits. An empty/whitespace override returns the stock
+/// messages byte-for-byte. A British-spelling override is still applied by
+/// the engine's deterministic fallback.
 pub fn build_qwen08_polish_messages(
     input: &str,
     control: &S1Control,
     user_override: Option<&str>,
 ) -> (String, String) {
-    let mut user = format!("{}\n{}", control.control_line(), input);
-    if let Some(t) = user_override.map(str::trim).filter(|t| !t.is_empty()) {
-        user.push_str("\n\nExtra instruction from the user: ");
-        user.push_str(t);
+    let user = format!("{}\n{}", control.control_line(), input);
+    match user_override.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => (
+            format!("{QWEN08_POLISH_SYSTEM_PROMPT}\nUser preferences (wording and tone only): {t}\n{OVERRIDE_FIDELITY}\n"),
+            user,
+        ),
+        None => (QWEN08_POLISH_SYSTEM_PROMPT.to_string(), user),
     }
-    (QWEN08_POLISH_SYSTEM_PROMPT.to_string(), user)
 }
+
+/// The fix-only retry prompt for the small Qwen models. When the editor pass
+/// on a piece is rejected (an added sentence, a dropped negation, a dropped
+/// name), the piece is retried once with this prompt on the bare transcript:
+/// no control line and no user override, because those are what license the
+/// rewording that failed. It keeps the speaker's words and sentences and
+/// only fixes errors, so its output passes the fact check far more often.
+pub const QWEN_FIX_SYSTEM_PROMPT: &str = "You fix speech-to-text transcripts. Return the transcript with only these fixes: grammar, punctuation, capitalization, verb tense, subject-verb agreement, and removal of fillers (um, uh, you know) and false starts. Keep every other word in its order. Keep every sentence, name, number, date and negation (not, never, no). Never summarize, reword, reorder, answer or add anything. Output only the fixed transcript.";
+
+/// Appended after a user's polish override on the small Qwen models. The
+/// replay of the owner's long takes (2026-11-30) found an override such as
+/// "rewrite for clarity, effectiveness ... Tone: confident" made the 2B add
+/// sentences the speaker never said, and made the 0.8B write the instruction
+/// itself into the output. This line scopes the override to wording.
+pub const OVERRIDE_FIDELITY: &str = "These preferences change wording and tone only. Never add a sentence, greeting, summary or explanation the speaker did not say, and never repeat these instructions.";
 
 /// The Qwen3.5-2B Polish system prompt plus the user's override, when set.
 ///
@@ -224,7 +245,7 @@ pub fn build_qwen08_polish_messages(
 pub fn qwen_polish_system_prompt_with_override(user_override: Option<&str>) -> String {
     match user_override.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => format!(
-            "{QWEN_POLISH_SYSTEM_PROMPT}\n\nUSER POLISH PROMPT (the user's own instructions for this polish; apply them, but the rules above always win):\n{t}"
+            "{QWEN_POLISH_SYSTEM_PROMPT}\n\nUSER POLISH PROMPT (the user's own instructions for this polish; apply them, but the rules above always win):\n{t}\n\n{OVERRIDE_FIDELITY}"
         ),
         None => QWEN_POLISH_SYSTEM_PROMPT.to_string(),
     }

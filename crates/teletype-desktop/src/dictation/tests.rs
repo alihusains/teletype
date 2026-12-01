@@ -3564,7 +3564,17 @@ fn streaming_success_carries_take_pcm_to_the_decider() {
                         // 16 kHz PCM (nonempty, the take's length), so the
                         // command decider can classify the audio. Before
                         // the fix this was `None`.
-                        let pcm = pcm.clone().unwrap_or_default();
+                        // Latency fix: the release path must not VAD-trim
+                        // the whole take for every long dictation; the trim
+                        // is deferred to the decider (`TakePcm`).
+                        assert!(
+                            matches!(pcm, Some(TakePcm::Untrimmed(_))),
+                            "the streaming release path must defer the VAD trim to the decider"
+                        );
+                        let pcm = pcm
+                            .clone()
+                            .map(TakePcm::into_decider_pcm)
+                            .unwrap_or_default();
                         assert!(
                             !pcm.is_empty(),
                             "a successful streaming fold must carry the take's PCM to the decider"
@@ -3683,7 +3693,10 @@ fn streaming_success_to_decider_proof_carries_nonempty_pcm() {
                 } = &event
                 {
                     if *s == session.next_id - 1 || *s == session.next_id {
-                        let pcm = pcm.clone().unwrap_or_default();
+                        let pcm = pcm
+                            .clone()
+                            .map(TakePcm::into_decider_pcm)
+                            .unwrap_or_default();
                         assert!(
                             !pcm.is_empty(),
                             "the streaming fold's terminal event must carry the take's PCM"
@@ -3790,7 +3803,10 @@ fn streaming_silence_take_still_rejects_at_the_vad_gate() {
                         // audio (the decider needs it to measure);
                         // the VAD gate inside `decide` is what rejects
                         // it, not a missing payload.
-                        let pcm = pcm.clone().unwrap_or_default();
+                        let pcm = pcm
+                            .clone()
+                            .map(TakePcm::into_decider_pcm)
+                            .unwrap_or_default();
                         assert!(
                             !pcm.is_empty(),
                             "a silence take's terminal event must still carry the take's PCM"

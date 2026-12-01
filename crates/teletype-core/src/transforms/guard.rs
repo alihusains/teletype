@@ -88,6 +88,7 @@ pub fn collect_protected(
         let lower = bare.to_lowercase();
 
         let is_name = is_capitalised_word(bare)
+            && !is_common_word(&bare_lower(w))
             && (!is_sentence_initial(&words, i) || mid_sentence_caps.contains(&bare_lower(w)));
 
         let is_protected = lexicon.contains(&lower)
@@ -107,6 +108,105 @@ pub fn collect_protected(
     }
 
     spans
+}
+
+/// Ordinary words that ASR capitalises mid-sentence after a comma or a
+/// pause ("okay, What do we do", "and This is fine"). Replay of the owner's
+/// long takes (2026-11-30) rejected whole polishes over a removed "This",
+/// "What" and "Something". None of these is a name, so the model may drop
+/// or reword them like any other word. "May" and "Will" stay protected:
+/// they are also names.
+const COMMON_WORDS: &[&str] = &[
+    "about",
+    "after",
+    "again",
+    "also",
+    "anyone",
+    "anything",
+    "anyway",
+    "because",
+    "been",
+    "before",
+    "both",
+    "could",
+    "does",
+    "done",
+    "each",
+    "else",
+    "even",
+    "ever",
+    "every",
+    "everyone",
+    "everything",
+    "from",
+    "going",
+    "have",
+    "having",
+    "here",
+    "into",
+    "just",
+    "kind",
+    "know",
+    "like",
+    "maybe",
+    "more",
+    "most",
+    "much",
+    "must",
+    "need",
+    "okay",
+    "once",
+    "only",
+    "other",
+    "over",
+    "please",
+    "pretty",
+    "probably",
+    "really",
+    "right",
+    "should",
+    "some",
+    "someone",
+    "something",
+    "sometimes",
+    "still",
+    "such",
+    "sure",
+    "than",
+    "thank",
+    "thanks",
+    "that",
+    "their",
+    "them",
+    "then",
+    "there",
+    "these",
+    "they",
+    "thing",
+    "things",
+    "think",
+    "this",
+    "those",
+    "though",
+    "through",
+    "very",
+    "want",
+    "well",
+    "were",
+    "what",
+    "when",
+    "where",
+    "whether",
+    "which",
+    "while",
+    "with",
+    "would",
+    "yeah",
+    "your",
+];
+
+fn is_common_word(lower: &str) -> bool {
+    COMMON_WORDS.contains(&lower)
 }
 
 /// True when the token is a number (integer or decimal, optional minus).
@@ -330,7 +430,7 @@ pub fn restore_or_reject(input: &str, polished: &str, protected: &[ProtectedSpan
         polished.to_string()
     } else {
         match restore_protected(&input_words, &polished_words, protected) {
-            Ok(text) => text,
+            Ok(words) => rebuild_with_layout(polished, &words),
             Err(reason) => return GuardResult::Reject { reason },
         }
     };
@@ -357,13 +457,13 @@ fn present_elsewhere(word: &str, polished: &[&str], protected: &[ProtectedSpan])
     have >= needed.max(1)
 }
 
-/// Restores changed protected tokens in place; `Err` when one was removed or
-/// too many were changed.
+/// Restores changed protected tokens in place and returns the polished
+/// tokens; `Err` when one was removed or too many were changed.
 fn restore_protected(
     input_words: &[&str],
     polished_words: &[&str],
     protected: &[ProtectedSpan],
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     // LCS diff: map polished tokens back to input indices.
     let (_lcs_len, matched) = lcs_word_diff(input_words, polished_words);
 
@@ -472,8 +572,27 @@ fn restore_protected(
             "guard: restored protected tokens in polished output"
         );
     }
+    Ok(restored)
+}
 
-    Ok(restored.join(" "))
+/// Puts `words` (the polished tokens, some restored) back into the polished
+/// text's own whitespace, so a restore never flattens the line breaks of a
+/// list or paragraphs.
+fn rebuild_with_layout(polished: &str, words: &[String]) -> String {
+    let mut out = String::with_capacity(polished.len() + 16);
+    let mut rest = polished;
+    for word in words {
+        let start = rest
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(rest.len());
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        out.push_str(word);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -955,6 +1074,44 @@ mod tests {
         assert_eq!(count, 2, "{spans:?}");
         let reason = assert_rejects(input, "I asked about the budget. They said it looks fine.");
         assert!(reason.contains("Will"), "{reason}");
+    }
+
+    /// Replay shape (2026-11-30): ASR capitalised an ordinary word after a
+    /// comma ("okay, What we need"), the model dropped it, and the whole
+    /// polish was rejected as a removed name.
+    #[test]
+    fn mid_sentence_capitalised_common_word_is_not_a_name() {
+        let input = "okay so the build is green, What we need now is a review from \
+            the platform team, and This should be quick because the change is small.";
+        let spans = collect_protected(input, &[], &[]);
+        assert!(
+            spans
+                .iter()
+                .all(|s| !matches!(bare_lower(&s.word).as_str(), "what" | "this")),
+            "{spans:?}"
+        );
+        assert_accepts(
+            input,
+            "The build is green. We now need a review from the platform team, which \
+             should be quick because the change is small.",
+        );
+    }
+
+    #[test]
+    fn names_that_are_also_common_words_stay_protected() {
+        let input = "please send the slides to Will before the call tomorrow";
+        let spans = collect_protected(input, &[], &[]);
+        let words: Vec<String> = spans.iter().map(|s| bare_lower(&s.word)).collect();
+        assert!(words.contains(&"will".to_string()), "{words:?}");
+        assert_rejects(input, "Please send the slides before the call tomorrow.");
+    }
+
+    #[test]
+    fn restoring_a_name_keeps_the_list_layout() {
+        let input = "ask Priya for the logs and then restart the worker";
+        let polished = "- Ask Pria for the logs.\n- Restart the worker.";
+        let text = assert_accepts(input, polished);
+        assert_eq!(text, "- Ask Priya for the logs.\n- Restart the worker.");
     }
 
     #[test]

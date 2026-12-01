@@ -11,7 +11,7 @@ impl Session {
         asr_end_us: u64,
         device_lost: bool,
         device_lost_ms: u32,
-        pcm: Option<Vec<f32>>,
+        pcm: Option<TakePcm>,
         losses: Option<crate::committer::CommitterFailureReport>,
         take_audio: Option<std::sync::Arc<[f32]>>,
         segment_polished: bool,
@@ -333,8 +333,10 @@ impl Session {
                             // session so the controller can reset it.
                             let mut exit_guard = WorkerExitGuard::new(&controller, session);
                             let pipeline_started = std::time::Instant::now();
-                            // A.3.3: the take audio for the command decider.
-                            let pcm: &[f32] = pcm.as_deref().unwrap_or(&[]);
+                            // A.3.3: the take audio for the command decider,
+                            // VAD-trimmed lazily (only a Command take with a
+                            // decider reads it; see `TakePcm`).
+                            let mut pcm = pcm;
                             // The take audio rides to the bookkeeper with the
                             // history entry; command takes leave it here.
                             let mut take_audio = take_audio;
@@ -657,7 +659,10 @@ impl Session {
                             // exactly like a failed extraction.
                             if take_kind == TakeKind::Command {
                                 match decider {
-                                    Some(d) => match d.decide(pcm, &result.raw_input) {
+                                    Some(d) => match d.decide(
+                                        &pcm.take().map(TakePcm::into_decider_pcm).unwrap_or_default(),
+                                        &result.raw_input,
+                                    ) {
                                         Ok(decision) => {
                                             let action = decision.to_command_action();
                                             crate::log_entry(
