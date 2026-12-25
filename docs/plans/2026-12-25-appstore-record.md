@@ -1,6 +1,12 @@
 # App Store Connect record for Teletype (macOS)
 
-Status on 2026-12-25: **bundle ID registered, app record not created.**
+Status on 2026-12-25: **bundle ID registered, app record created.**
+
+App Store Connect app ID: **6852103025**.
+App name in App Store Connect: `Teletype - app` (because `Teletype` was already taken by another developer's app; rename in the web UI if needed).
+Platform: `IOS` (web create default). The bundle ID is universal, so macOS can be added later.
+Primary locale: `en-US`. Category: `PRODUCTIVITY`. Pricing: free (USD 0). Version: `1.0`.
+Availability: not set yet (the web availability create returned 404; set it in the App Store Connect web UI).
 
 Apple has no public API to create an app record. `asc` can create the bundle ID
 but not the app. The record needs one signed-in Apple web session.

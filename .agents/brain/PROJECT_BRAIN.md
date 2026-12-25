@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.4.0 head=e112fcf updated=2026-12-25 -->
+<!-- brain-freshness: version=v0.4.0 head=662a04a updated=2026-12-25 -->
 
 This file is the durable working memory for this project.
 
@@ -3372,9 +3372,13 @@ os app"), amending D055 item 6
 **Context:**
 The owner asked twice for App Store registration. `asc` is authenticated with
 an App Store Connect API key (`AR2QHDY26Y`) that can manage bundle IDs but
-**cannot create an app record** — Apple offers no API for that. App creation
-needs a signed-in Apple web session, so the record creation is the one step a
-human must do.
+**cannot create an app record** through the official API — Apple offers no API
+for that. App creation needs a signed-in Apple web session. The owner logged in
+via Blitz, and the record was created on 2026-12-25: App Store Connect ID
+`6852103025`, name `Teletype - app` (`Teletype` was taken), platform `IOS`
+(web create default; bundle ID is universal so macOS can be added later),
+primary locale `en-US`, category `PRODUCTIVITY`, pricing free, version `1.0`.
+Availability is still unset (web availability create returned 404).
 
 **Alternatives considered:**
 Ignore the request and keep D055 as written (rejected: the owner asked twice).
@@ -3985,7 +3989,7 @@ Do not add:
 | 2026-11-26 | Plans 001–021 all DONE (17 commits on main @ `11a2dc7`). Cherry-picked batch 1 (001–007) from `advisor/*` branches. Batch 3 (014–018): engine pins in notices + pin check (11 checks), updater aligned to 2.13.3 + plugin version check, `@tauri-apps/cli` exact-pinned, `eprintln!` → `tracing` in audio callbacks. Batch 4 (019–021): FTS5 history search (use `bundled` not `bundled-full` — the latter breaks FTS5 DDL), last-dictation timing panel in Developer tab, Windows `DeliveryIo` seam (enigo + arboard; cross-compile unverified). Freshness marker → `11a2dc7`. |
 | 2026-11-27 | Full health review after critical-fix work: current branch is `main` @ `08fb3dd` (ahead of origin by one commit), one primary checkout plus 11 additional local worktrees; generated agent adapters 24/24 current; decision IDs unique through D053. Added D053: recorded delivery target must be revalidated at the injection seam. Per-entry history removal now awaits durable SQLite acknowledgment before memory/recording cleanup. Updated L038/L087 with regression evidence; nine existing candidate learnings remain candidates because their stated live/human promotion evidence is outstanding. |
 | 2026-11-29 | P3-3 to P3-5 of the Polish and Settings consolidation: added **D054**, learning **L101**; freshness marker → `v0.3.0` / `c92da8b`; status update, current-work topology (2026-11-29) and §5 repo map (Polish tabs, Settings tabs, settings visibility registry) refreshed; §14 decision-ID range → D001–D054. |
-| 2026-12-25 | Version 0.4.0; added **D061** (App Store Connect record allowed by owner instruction, amending D055 item 6; bundle ID `com.teletype.app` = `T7U7UXC2G4`, app record still needs a signed-in web session) and **D062** (new `crates/teletype-mcp` read-only MCP server). §5 repo map: workspace member count corrected to 13 and the MCP crate row added. Remaining App Store work and two submission blockers (sandbox; guideline 3.1.1 vs web billing) in `docs/plans/2026-12-25-appstore-record.md`. |
+| 2026-12-25 | Version 0.4.0; added **D061** (App Store Connect record allowed by owner instruction, amending D055 item 6; bundle ID `com.teletype.app` = `T7U7UXC2G4`, app record created (App Store Connect ID `6852103025`, name `Teletype - app`, platform `IOS`, universal bundle ID)) and **D062** (new `crates/teletype-mcp` read-only MCP server). §5 repo map: workspace member count corrected to 13 and the MCP crate row added. App record created: `6852103025` (`Teletype - app`, platform `IOS`, universal bundle ID). Remaining App Store work and two submission blockers (sandbox; guideline 3.1.1 vs web billing) in `docs/plans/2026-12-25-appstore-record.md`. |
 
 ## 15. Future company brain hook
 
