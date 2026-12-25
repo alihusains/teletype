@@ -83,8 +83,14 @@ One table, in one place, in `teletype-entitlements`:
 | `learning.loop` | limited | yes | Free keeps manual corrections; Pro gets the automatic bandit. |
 | `command.mode` | no | yes | Built, and the clearest "advanced" story. |
 | `file.transcription.batch` | single file | queue | `transcribe_file` exists today. |
-| `cloud.polish` | no | metered add-on | Only part with a per-use cost. Text only, never audio. |
+| `cloud.polish` | no | `pro_cloud` only | Only part with a per-use cost. Text only, never audio. |
 | `support.priority` | no | yes | Cheap to honour, expected at this price. |
+
+Tiers: `free`, `pro` ($2.99/mo, $23.99/yr) and `pro_cloud` ($5.99/mo,
+$49.99/yr). `pro_cloud` includes everything in `pro`. There is no lifetime
+tier, so no non-consumable product is needed. The table is data in
+`crates/teletype-entitlements/src/tier.rs`, and a test fails if a `Feature` has
+no row.
 
 Rules:
 
