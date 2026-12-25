@@ -7,6 +7,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This file records user-visible changes; it does not claim feature parity with
 any other dictation product.
 
+## [0.4.0]
+
+### Added
+
+- One Teletype Pro page that shows every Free feature with a "How" step,
+  then the two Pro features (Command Mode and the per-app learning loop)
+  with demos, then a Free/Pro table, then the plans and one checkout.
+- Pro features are now checked by name in the UI and in the worker. A locked
+  feature shows a panel with a link to the plan page, not a dead screen.
+- Billing runs in the app's own webview through RevenueCat Web Billing. No
+  Teletype server takes part, and no audio is sent.
+
+### Fixed
+
+- The Rewriter no longer forces a formal tone. Tone now comes from the core
+  rules, your preferences and your own instruction for that run.
+
 ## [0.2.22]
 
 ### Added

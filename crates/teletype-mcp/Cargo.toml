@@ -1,0 +1,27 @@
+[package]
+name = "teletype-mcp"
+description = "Local, read-only Model Context Protocol server over Teletype's history, insights and dictionary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "teletype_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "teletype-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+teletype-core = { path = "../teletype-core" }
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

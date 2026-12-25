@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=5e45c18 updated=2026-12-25 -->
+<!-- brain-freshness: version=v0.4.0 head=7b0f19e updated=2026-12-25 -->
 
 This file is the durable working memory for this project.
 
@@ -599,7 +599,8 @@ no recommendation may change until it is recorded.
 
 | Area | What it contains | Important files |
 |---|---|---|
-| `crates/` | Rust workspace (5 members) | `Cargo.toml` |
+| `crates/` | Rust workspace (13 members) | `Cargo.toml` |
+| `crates/teletype-mcp/` | Local read-only MCP server (stdio, five read tools, no audio) | `lib.rs` (JSON-RPC + dispatch), `data.rs` (read-only reads), `tools.rs` (schemas), `docs/mcp-server.md` |
 | `crates/teletype-core/` | Pure business logic | `pipeline.rs`, `state.rs`, `llm.rs`, `transforms/`, `autotext/`, `personalization/`, `context/` |
 | `crates/teletype-inference/` | LLM providers + catalog | `server.rs`, `openai_compat.rs`, `catalog.rs`, `llama.rs` (stub) |
 | `crates/teletype-desktop/` | Tauri app shell | `lib.rs`, `commands.rs`, `dictation.rs` + `dictation/` (controller, session, tests, stages), `overlay.rs`, `secrets.rs`, `fn_tap.m` |
@@ -3026,6 +3027,8 @@ typed/set-value fallback. Full `cargo test -p teletype-core` and
    Polish Advanced and Settings Advanced show "N hidden settings differ from
    the defaults" with a reset. The on-disk format is unchanged
    (`tests/migration.rs`, `settings-v0.3.0-all-keys.json`).
+- **D061** (App Store record, owner-requested), **D062** (local MCP server
+  scope), 2026-12-25.
 6. Flow parity is measured, not claimed. Product copy must not say "Flow
    parity" until `evals/flow-parity/` and a recorded side-by-side run exist.
 
@@ -3343,6 +3346,87 @@ hero, Free grid, both Pro cards with their demos, compare table, plan cards
 tests; 519 `transforms::` tests pass), `crates/teletype-desktop/src/lib.rs`.
 Learning: `.agents/brain/learnings/2026-12-25-rewriter-prompt-tone-conflict.md`.
 Not run: an eval bakeoff of the new text against the old one.
+
+### Decision D061
+
+**Title:** A Teletype App Store Connect record exists; direct distribution still ships
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("use asc linked account for apple mac
+os app"), amending D055 item 6
+
+**Decision:**
+1. D055 item 6 said "Developer ID plus notarization, not the Mac App Store".
+   The owner asked for the App Store, so that clause is narrowed: the app
+   **record** is now registered in App Store Connect, and a Mac App Store build
+   is allowed. Developer ID plus notarization stays the shipping path until a
+   sandboxed build exists and passes review.
+2. Bundle ID `com.teletype.app` (Apple id `T7U7UXC2G4`, platform `UNIVERSAL`,
+   team `3477R2P24R`) is registered through the official API.
+3. The sandbox constraints in D055 remain facts, not opinions: App Sandbox
+   forbids the Accessibility paste helper and the `llama-server` subprocess. A
+   Mac App Store build is therefore a reduced build (no AX injection, no local
+   LLM), and the plan for it must say so before submission.
+
+**Context:**
+The owner asked twice for App Store registration. `asc` is authenticated with
+an App Store Connect API key (`AR2QHDY26Y`) that can manage bundle IDs but
+**cannot create an app record** — Apple offers no API for that. App creation
+needs a signed-in Apple web session, so the record creation is the one step a
+human must do.
+
+**Alternatives considered:**
+Ignore the request and keep D055 as written (rejected: the owner asked twice).
+Ship only to the Mac App Store and drop direct download (rejected: the sandbox
+would remove the paste helper and the local models, which are the product).
+
+**Evidence / source:**
+`asc bundle-ids create --identifier com.teletype.app --name Teletype --platform
+MAC_OS` returned id `T7U7UXC2G4`; `asc apps list --bundle-id com.teletype.app`
+returns no app; `asc web auth status` → `{"authenticated":false}`.
+Remaining steps: `docs/plans/2026-12-25-appstore-record.md`.
+
+### Decision D062
+
+**Title:** The MCP server is local, read-only, and text-only
+
+**Date:** 2026-12-25
+
+**Status:** accepted (implemented in `crates/teletype-mcp`, 9 tests pass)
+
+**Decision:**
+1. `teletype-mcp` is a separate crate and binary that speaks MCP over stdio,
+   JSON-RPC 2.0, one message per line. It is not started by the app.
+2. Five read tools: `history_list`, `history_search`, `history_get`,
+   `insights_summary`, `dictionary_list`. No write tool exists, so a client
+   cannot edit or delete anything through this surface.
+3. The server opens SQLite read-only and reads `dictionary.json`; it never
+   writes a file and makes no network call.
+4. **Audio never leaves the machine.** No tool returns `recording_path`, and
+   the `initialize` instructions tell the client that dictation text is
+   personal.
+5. Scope is fixed at these three data sets for now. Adding a tool that writes,
+   reaches the network, or exposes audio needs a new decision.
+
+**Context:**
+The owner asked for a local MCP server and left the scope to the agent.
+History, insights and the dictionary are the data a local assistant can use
+without new privacy surface.
+
+**Alternatives considered:**
+Expose the whole command surface, including dictation control (rejected for
+now: a write tool would let a client start or delete takes, and that needs its
+own threat model). Run as part of the app (rejected: a separate binary keeps
+the app free of a listening server).
+
+**Evidence / source:**
+`crates/teletype-mcp/` (lib, data, tools, main; 9 unit tests),
+`docs/mcp-server.md`. Smoke-tested on the real data dir on 2026-12-25:
+`history_list` returned two rows, `history_search` matched, `insights_summary`
+returned the Insights payload, `dictionary_list` returned words from
+`dictionary.json`. The lexicon table was empty on this Mac, which is why the
+merge reads both sources.
 
 ## 8. Known constraints
 
@@ -3866,9 +3950,10 @@ The brain must describe the checkout it sits in, not a historical snapshot.
   ("no brain change needed"). Do not manufacture entries, and do not leave a
   known-stale section standing because it was not in the diff.
 - Recorded IDs are unique: D001–D043 plus D044 (Notetaker), D045 (fetched
-  model weights), D046–D054 (Sentry, no-unload rule, and later decisions;
-  D054 is the Polish and Settings consolidation. D044 is not a polish
-  decision, whatever older briefs say).
+  model weights), D046–D060 (Sentry, no-unload rule, the Pro tier and the
+  Rewriter tone; D054 is the Polish and Settings consolidation, D055 the Pro
+  tier, D060 the Rewriter tone. D044 is not a polish decision, whatever older
+  briefs say), D061 (App Store record) and D062 (local MCP server).
   A duplicate ID or a
   reference to a decision that does not match its block is a defect to fix on
   sight (see the D011/D016/D017/D020 corrections made 2026-11-19).
@@ -3900,6 +3985,7 @@ Do not add:
 | 2026-11-26 | Plans 001–021 all DONE (17 commits on main @ `11a2dc7`). Cherry-picked batch 1 (001–007) from `advisor/*` branches. Batch 3 (014–018): engine pins in notices + pin check (11 checks), updater aligned to 2.13.3 + plugin version check, `@tauri-apps/cli` exact-pinned, `eprintln!` → `tracing` in audio callbacks. Batch 4 (019–021): FTS5 history search (use `bundled` not `bundled-full` — the latter breaks FTS5 DDL), last-dictation timing panel in Developer tab, Windows `DeliveryIo` seam (enigo + arboard; cross-compile unverified). Freshness marker → `11a2dc7`. |
 | 2026-11-27 | Full health review after critical-fix work: current branch is `main` @ `08fb3dd` (ahead of origin by one commit), one primary checkout plus 11 additional local worktrees; generated agent adapters 24/24 current; decision IDs unique through D053. Added D053: recorded delivery target must be revalidated at the injection seam. Per-entry history removal now awaits durable SQLite acknowledgment before memory/recording cleanup. Updated L038/L087 with regression evidence; nine existing candidate learnings remain candidates because their stated live/human promotion evidence is outstanding. |
 | 2026-11-29 | P3-3 to P3-5 of the Polish and Settings consolidation: added **D054**, learning **L101**; freshness marker → `v0.3.0` / `c92da8b`; status update, current-work topology (2026-11-29) and §5 repo map (Polish tabs, Settings tabs, settings visibility registry) refreshed; §14 decision-ID range → D001–D054. |
+| 2026-12-25 | Version 0.4.0; added **D061** (App Store Connect record allowed by owner instruction, amending D055 item 6; bundle ID `com.teletype.app` = `T7U7UXC2G4`, app record still needs a signed-in web session) and **D062** (new `crates/teletype-mcp` read-only MCP server). §5 repo map: workspace member count corrected to 13 and the MCP crate row added. Remaining App Store work and two submission blockers (sandbox; guideline 3.1.1 vs web billing) in `docs/plans/2026-12-25-appstore-record.md`. |
 
 ## 15. Future company brain hook
 
