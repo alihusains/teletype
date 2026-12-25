@@ -3218,6 +3218,8 @@ Record constraints that future agents must know.
 
 | Constraint | Why it exists | Evidence / source |
 |---|---|---|
+| Web Billing products cannot be created by the RevenueCat API | `POST /v2/projects/{id}/products` states: "This endpoint does not allow to create Web Billing products"; they come from the billing provider (Stripe) and are imported by `store_identifier` / `price_identifier` | `revenuecat.com/docs/api-v2/product` (read 2026-12-25); D057 |
+| No RevenueCat CLI or MCP on this host | `command -v revenuecat` is empty, no npx package, and no MCP entry in `~/.claude.json` or `~/.codex/config.toml` (checked 2026-12-25). The installed RevenueCat assets are skills only, so catalog work needs a pasted v2 key | verified 2026-12-25 |
 | Never link llama.cpp in-process | ggml duplicate symbols vs whisper.cpp | `ROADMAP.md` §14 (formerly `checkpoint.md`), D002 |
 | `llama-server` must be one self-contained binary (static, `LLAMA_OPENSSL=OFF`) | `tauri.conf.json` bundles that single file: a shared build needs ~10 sibling dylibs via an absolute `/tmp` LC_RPATH, and the default link pulls Homebrew `libssl` | G009, L004, `scripts/build-llama-server.sh` |
 | Never re-host or bundle publisher model weights | EG-1 Community Model License 1.0 clause 2 (the `eg-1` entry itself was removed in P3.9, 2026-10-15) | `roadmap.md` license analysis; commit `1ebd339` |
