@@ -3205,6 +3205,17 @@ the gate is enforced on the user's machine, so a local edit can unlock Pro.
 Accepted: the app is MIT and ships all its code. Nothing is served from a
 server, so there is no server-side value to protect.
 
+**Live catalog (created 2026-12-25 with `rc`, verified by `rc offerings verify`):**
+project `proj4ee1e759`, app `app186cdd5612` (`rc_billing`, USD, claimable Stripe
+account `acct_1T92BpGle4ZqgTGD`), entitlements `pro` = `entl3cfe4f7659` and
+`cloud` = `entl7b30f85d7f`, offering `default` = `ofrng87d5ebc5eb` (current)
+with packages `pro_monthly` $2.99/P1M, `pro_yearly` $23.99/P1Y,
+`pro_cloud_monthly` $5.99/P1M, `pro_cloud_yearly` $49.99/P1Y. Public keys:
+production `rcb_XfTdjYZsJISCNyofCTgCeXjlkxWY`, sandbox
+`rcb_sb_TuNQflxBsyTYmrwzYdPAETxIE` (both public by design). All four products
+are on `pro`; the two cloud products are also on `cloud`. A browser with the
+sandbox key read the offering and its four packages from `getOfferings()`.
+
 **Evidence / source:**
 `ui/src/lib/revenuecat.ts`,
 `crates/teletype-desktop/src/commands/entitlements.rs` (`get_billing_config`,

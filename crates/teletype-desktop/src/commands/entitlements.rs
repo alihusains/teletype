@@ -159,6 +159,13 @@ fn web_api_key(data_dir: &std::path::Path) -> String {
     if let Ok(key) = std::env::var("TELETYPE_REVENUECAT_WEB_KEY") {
         return key.trim().to_string();
     }
+    // A release build can bake the public key in at compile time, so a shipped
+    // app needs no file. The key is public by design, so this is not a secret.
+    if let Some(key) = option_env!("TELETYPE_REVENUECAT_WEB_KEY") {
+        if !key.trim().is_empty() {
+            return key.trim().to_string();
+        }
+    }
     let path = data_dir.join("billing.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return String::new();

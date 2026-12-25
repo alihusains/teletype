@@ -9,6 +9,35 @@ server**: billing runs in the app's own webview through RevenueCat's Web SDK
 below that describe a Cloudflare Worker, D1, a webhook or a session token are
 history, not the plan.
 
+## 0. The live catalog (created 2026-12-25 with `rc`)
+
+| Thing | Id / value |
+|---|---|
+| Project | `proj4ee1e759` (Teletype) |
+| App | `app186cdd5612` (Teletype (Web Billing), type `rc_billing`, USD) |
+| Stripe account | `acct_1T92BpGle4ZqgTGD` (claimable, created with the app) |
+| Entitlements | `entl3cfe4f7659` = `pro`, `entl7b30f85d7f` = `cloud` |
+| Offering | `ofrng87d5ebc5eb` = `default`, is current |
+| Public key, production | `rcb_XfTdjYZsJISCNyofCTgCeXjlkxWY` |
+| Public key, sandbox | `rcb_sb_TuNQflxBsyTYmrwzYdPAETxIE` |
+
+Four packages, each with one product, prices verified by `rc offerings verify`:
+
+| Package / product | Duration | Price |
+|---|---|---|
+| `pro_monthly` | P1M | USD 2.99 |
+| `pro_yearly` | P1Y | USD 23.99 |
+| `pro_cloud_monthly` | P1M | USD 5.99 |
+| `pro_cloud_yearly` | P1Y | USD 49.99 |
+
+All four products are attached to `pro`, so a cloud buyer also gets Pro. The
+two `pro_cloud_*` products are also attached to `cloud`, which is what makes
+the app show `pro_cloud` instead of `pro`.
+
+App side: the public key goes in `TELETYPE_REVENUECAT_WEB_KEY`, in
+`<data dir>/billing.json`, or is baked in at build time with the same variable.
+A sandbox key is in this Mac's `billing.json` for testing.
+
 ## 1. The constraint that shapes everything
 
 RevenueCat has **no macOS or Windows desktop SDK**. Its SDKs target iOS,
