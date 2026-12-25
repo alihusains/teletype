@@ -8,6 +8,14 @@ Platform: `IOS` (web create default). The bundle ID is universal, so macOS can b
 Primary locale: `en-US`. Category: `PRODUCTIVITY`. Pricing: free (USD 0). Version: `1.0`.
 Availability: not set yet (the web availability create returned 404; set it in the App Store Connect web UI).
 
+Metadata filled in via asc (2026-12-25):
+- Name: Teletype Dictation (Teletype was taken by another developer)
+- Subtitle: Private voice dictation
+- Description, keywords, promotional text, support URL: set
+- Privacy policy URL: set (GitHub repo)
+- Age rating: all-none (4+)
+- Remaining: screenshots, preview video, availability territories, whatsNew (editable after version state change).
+
 Apple has no public API to create an app record. `asc` can create the bundle ID
 but not the app. The record needs one signed-in Apple web session.
 
