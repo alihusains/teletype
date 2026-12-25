@@ -168,7 +168,10 @@ mod tests {
     #[test]
     fn tools_list_has_the_five_read_tools() {
         let dir = tempfile::tempdir().unwrap();
-        let out = reply(dir.path(), r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let out = reply(
+            dir.path(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        );
         let names: Vec<&str> = out["result"]["tools"]
             .as_array()
             .unwrap()
@@ -195,7 +198,10 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"history_list","arguments":{"limit":5}}}"#,
         );
         assert_eq!(out["result"]["isError"], false);
-        assert_eq!(out["result"]["content"][0]["text"].as_str().unwrap().trim(), "[]");
+        assert_eq!(
+            out["result"]["content"][0]["text"].as_str().unwrap().trim(),
+            "[]"
+        );
     }
 
     #[test]
