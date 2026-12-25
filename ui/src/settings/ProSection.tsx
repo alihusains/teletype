@@ -29,7 +29,7 @@ import { Chip, Row, Section, SecondaryButton } from "./primitives";
 type Billing = "yearly" | "monthly";
 
 const STATE_LINE: Record<string, (e: Entitlement) => string> = {
-  free: () => "You are on Free. Everything local is on.",
+  free: () => "You are on Free. Dictation, cleanup, the dictionary and AutoText stay free.",
   active: (e) =>
     e.paidThrough
       ? `Pro is active. Renews ${formatPaidThrough(e.paidThrough)}.`

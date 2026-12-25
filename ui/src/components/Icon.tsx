@@ -56,7 +56,8 @@ export type IconName =
   | "folder"
   | "type"
   | "timer"
-  | "cpu";
+  | "cpu"
+  | "lock";
 
 const PATHS: Record<IconName, React.ReactNode> = {
   "chevron-right": <path d="m9 18 6-6-6-6" />,
@@ -118,6 +119,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M12 3.5 1.8 20.5h20.4z" />
       <path d="M12 9.5v4.5" />
       <path d="M12 17.4h.01" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="4.5" y="10.5" width="15" height="10" rx="2" />
+      <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
     </>
   ),
   minus: <path d="M5 12h14" />,

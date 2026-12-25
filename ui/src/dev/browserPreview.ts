@@ -1142,17 +1142,15 @@ export function installBrowserPreview(): void {
           {
             id: "pro",
             name: "Teletype Pro",
-            tagline: "Everything that is not dictation",
+            tagline: "For people who dictate all day",
             monthlyCents: 299,
             yearlyCents: 2399,
+            // Same bullets as `plans()` in Rust, which gates them.
             highlights: [
-              "Signed, notarized builds and in-app updates",
-              "Premium local polish models, chosen per app",
-              "Per-app style routing",
-              "The automatic learning loop",
-              "Command Mode: speak an action",
-              "Batch file transcription",
-              "Priority support",
+              "Command Mode: speak an action, it happens",
+              "The learning loop: it learns from your edits",
+              "Every update, signed and notarized",
+              "Priority support by email",
             ],
             recommended: true,
           },
@@ -1183,6 +1181,24 @@ export function installBrowserPreview(): void {
           paidThrough: state === "free" ? 0 : paidThrough,
           grantedTier: state === "free" ? "free" : "pro",
           evaluatedAt: now,
+        };
+      }
+      if (cmd === "get_feature_access") {
+        // Mirrors `get_feature_access` in Rust for the preview's pro state, so
+        // a reviewer can see both sides of every gate without a backend.
+        const state = proState ?? "free";
+        const tier = state === "free" || state === "expired" ? "free" : "pro";
+        const locked = {
+          command_mode: false,
+          learning_loop: false,
+          style_per_app_routing: false,
+          polish_local_premium: false,
+          cloud_polish: false,
+        };
+        return {
+          tier,
+          status: state,
+          allowed: tier === "free" ? { ...locked } : { ...locked, command_mode: true, learning_loop: true },
         };
       }
       if (cmd === "get_billing_config") {

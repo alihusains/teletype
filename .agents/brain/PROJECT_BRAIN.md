@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=ef1ce2c updated=2026-12-25 -->
+<!-- brain-freshness: version=v0.3.0 head=a0eca8d updated=2026-12-25 -->
 
 This file is the durable working memory for this project.
 
@@ -3222,6 +3222,69 @@ sandbox key read the offering and its four packages from `getOfferings()`.
 key + app-user-id rules, 4 tests), `ui/src/test/proSection.test.tsx` (9 tests
 incl. store entitlement, in-app checkout, cancel).
 Not verified: a live purchase — no RevenueCat project or web key exists yet.
+
+### Decision D058
+
+**Title:** The gate is the FEATURE_TABLE, checked in the worker as well as the screen
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("why would i purchase paid where i'm
+getting features in free version? accordingly set the app features lock and
+unlock with purchase"), implemented
+
+**Decision:**
+1. Free keeps the whole daily loop: dictation, cleanup, dictionary, AutoText,
+   history, insights, manual learning, one file, the small local polish model.
+   A Free user must not feel they are running a demo.
+2. Pro sells the three things Free cannot have, and nothing else yet: Command
+   Mode, the learning loop, and (when it lands) per-app styles and the larger
+   local models. Pro + Cloud adds cloud polish.
+3. One answer, one place. `FEATURE_TABLE` in `teletype-entitlements` decides;
+   `get_feature_access` (desktop) applies it and returns
+   `{tier, status, allowed: {feature: bool}}`. The UI asks by feature name
+   (`ui/src/lib/featureAccess.ts`) and never compares tiers.
+4. The gate is also checked where the feature would run: the dictation worker
+   calls `feature_allowed(&data_dir, Feature::CommandMode)` before executing a
+   spoken command, because a lapsed install can still have the switch on. A
+   UI-only gate would be decoration.
+5. Fail closed in the UI: a failed `get_feature_access` locks the features.
+   The backend still falls back to Free and never blocks dictation.
+6. The lock is a panel, not a wall (`ui/src/components/ProLock.tsx`): what the
+   feature does, then one `See plans` button to Settings → System, then a short
+   free/paid line. No countdown, no dark pattern, nothing destructive hidden.
+7. The paywall lists only features the code actually gates. "Batch file
+   transcription", "per-app style routing" and "premium local models" were
+   removed from the bullets until they are gated, so no bullet is a promise.
+
+**Context:**
+The owner's objection was the honest one: with everything free, the plan has no
+reason to exist. The four built-but-unlocked features were already in
+`FEATURE_TABLE`; nothing enforced them, so a buyer got an identical app.
+
+**Alternatives considered:**
+Word/second limits on Free (rejected: contradicts D056's "no word meter" and
+the privacy story). Time-limited trial (rejected: adds clock logic and a
+second failure mode next to the grace window). Server-side gate (impossible:
+D057 has no server).
+
+**Known cost:**
+The gate lives on the user's machine (D057), so a local edit unlocks Pro. The
+buttons for features that are not gated yet (per-app styles in Polish → Style,
+the larger models in Models) are the next lock points.
+
+**Evidence / source:**
+`crates/teletype-entitlements/src/tier.rs` (`Feature::name`, `FEATURE_TABLE`),
+`crates/teletype-desktop/src/commands/entitlements.rs` (`get_feature_access`,
+`feature_allowed`, 11 tests), `crates/teletype-desktop/src/dictation/session/transcribe.rs`
+(worker gate), `ui/src/lib/featureAccess.ts`,
+`ui/src/components/ProLock.tsx`, `ui/src/screens/CommandModeScreen.tsx`,
+`ui/src/screens/polish/learning/LearningSwitches.tsx`,
+`ui/src/test/proLock.test.tsx` (7 tests). Seen in the running app: the Pro lock
+on Command Mode and `See plans` landing on Settings → System; seen in the
+browser preview: the same panel, the unlocked screen at `?pro=active`, and the
+new paywall bullets. Not seen: a purchase unlocking the features, because no
+sandbox purchase has been made yet.
 
 ## 8. Known constraints
 

@@ -128,6 +128,29 @@ impl Feature {
         Feature::SupportPriority,
     ];
 
+    /// The wire name the UI uses to ask about this feature. It matches the
+    /// serde `snake_case` form, so a Rust log line and a UI gate agree.
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::DictationCore => "dictation_core",
+            Feature::CleanupDeterministic => "cleanup_deterministic",
+            Feature::Dictionary => "dictionary",
+            Feature::AutoText => "auto_text",
+            Feature::History => "history",
+            Feature::Insights => "insights",
+            Feature::LearningManual => "learning_manual",
+            Feature::FileTranscriptionSingle => "file_transcription_single",
+            Feature::PolishLocalBasic => "polish_local_basic",
+            Feature::PolishLocalPremium => "polish_local_premium",
+            Feature::StylePerAppRouting => "style_per_app_routing",
+            Feature::LearningLoop => "learning_loop",
+            Feature::CommandMode => "command_mode",
+            Feature::FileTranscriptionBatch => "file_transcription_batch",
+            Feature::CloudPolish => "cloud_polish",
+            Feature::SupportPriority => "support_priority",
+        }
+    }
+
     /// The tier this feature needs. Defaults to `ProCloud` for an unlisted
     /// feature so a missing row fails closed (the user keeps Free behaviour)
     /// rather than leaking a paid feature.

@@ -54,17 +54,16 @@ pub fn plans() -> Vec<PlanView> {
         PlanView {
             id: Tier::Pro.as_str(),
             name: "Teletype Pro",
-            tagline: "Everything that is not dictation",
+            tagline: "For people who dictate all day",
             monthly_cents: PRO_MONTHLY_CENTS,
             yearly_cents: PRO_YEARLY_CENTS,
+            // Only what the app actually gates today (D058). A bullet the code
+            // does not enforce is a broken promise, so nothing here is a plan.
             highlights: &[
-                "Signed, notarized builds and in-app updates",
-                "Premium local polish models, chosen per app",
-                "Per-app style routing",
-                "The automatic learning loop",
-                "Command Mode: speak an action",
-                "Batch file transcription",
-                "Priority support",
+                "Command Mode: speak an action, it happens",
+                "The learning loop: it learns from your edits",
+                "Every update, signed and notarized",
+                "Priority support by email",
             ],
             recommended: true,
         },
@@ -231,12 +230,60 @@ fn cached_grant(state: &AppState) -> Option<Grant> {
         .flatten()
 }
 
+/// Whether one feature is allowed, for code that has no `AppState`.
+///
+/// The dictation worker is where a spoken command would actually execute, so
+/// the table has to decide there too; a UI gate alone would be decoration. One
+/// small file read on the path after a transcript, never per audio frame.
+pub fn feature_allowed(data_dir: &std::path::Path, feature: teletype_entitlements::Feature) -> bool {
+    let grant = GrantCache::new(data_dir.join("entitlement.json"))
+        .load()
+        .ok()
+        .flatten();
+    let ent = resolve(grant.as_ref(), unix_now());
+    feature.required_tier() <= ent.tier
+}
+
 /// Current entitlement. Cheap, synchronous, safe to call on every screen mount.
 #[tauri::command]
 pub fn get_entitlement(state: State<'_, AppState>) -> CommandResult<EntitlementView> {
     let now = unix_now();
     let grant = cached_grant(&state);
     Ok(view(&resolve(grant.as_ref(), now)))
+}
+
+/// What each gated feature is allowed to do right now.
+///
+/// This is the only answer the UI trusts. The tier comparison lives in
+/// `teletype-entitlements` (`FEATURE_TABLE`), so a screen asks "is
+/// `command_mode` on?" and never compares tiers itself. Fail closed: an
+/// unknown feature name is not in the map, and a missing key reads as false.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureAccessView {
+    /// `free`, `pro` or `pro_cloud`.
+    pub tier: &'static str,
+    /// `free`, `active`, `grace`, `expired` or `unverifiable`.
+    pub status: &'static str,
+    /// Feature wire name to allowed. Every row of `FEATURE_TABLE` is present.
+    pub allowed: std::collections::BTreeMap<&'static str, bool>,
+}
+
+/// Feature access for the running app, from the same resolved entitlement the
+/// rest of the app uses. Never errors on a missing or corrupt cache: Free is a
+/// valid answer.
+#[tauri::command]
+pub fn get_feature_access(state: State<'_, AppState>) -> CommandResult<FeatureAccessView> {
+    let ent = resolve(cached_grant(&state).as_ref(), unix_now());
+    let mut allowed = std::collections::BTreeMap::new();
+    for feature in teletype_entitlements::Feature::ALL {
+        allowed.insert(feature.name(), feature.required_tier() <= ent.tier);
+    }
+    Ok(FeatureAccessView {
+        tier: ent.tier.as_str(),
+        status: status_str(ent.status),
+        allowed,
+    })
 }
 
 /// The plans and their prices, for the paywall cards.
@@ -342,6 +389,61 @@ mod tests {
         assert_eq!(v.status, "expired");
         assert_eq!(v.tier, "free");
         assert_eq!(v.granted_tier, "pro_cloud");
+    }
+
+    #[test]
+    fn free_allows_the_daily_work_and_locks_the_speed_features() {
+        let ent = resolve(None, 1_800_000_000);
+        let allowed = |name: &str| {
+            teletype_entitlements::Feature::ALL
+                .iter()
+                .find(|f| f.name() == name)
+                .is_some_and(|f| f.required_tier() <= ent.tier)
+        };
+        // Free must feel finished, or the app is a demo.
+        for name in [
+            "dictation_core",
+            "cleanup_deterministic",
+            "dictionary",
+            "auto_text",
+            "history",
+            "insights",
+        ] {
+            assert!(allowed(name), "Free must keep {name}");
+        }
+        // These are the reasons to buy. A Free user never reaches them.
+        for name in [
+            "command_mode",
+            "learning_loop",
+            "style_per_app_routing",
+            "polish_local_premium",
+            "cloud_polish",
+        ] {
+            assert!(!allowed(name), "{name} must be locked on Free");
+        }
+    }
+
+    #[test]
+    fn pro_unlocks_every_local_feature_but_not_cloud() {
+        let paid_through = 1_800_000_000;
+        let grant = Grant::new("acc", Tier::Pro, paid_through, paid_through);
+        let ent = resolve(Some(&grant), paid_through + DAY);
+        let cloud = teletype_entitlements::Feature::CloudPolish;
+        assert!(cloud.required_tier() > ent.tier, "cloud stays Pro + Cloud");
+        for feature in teletype_entitlements::Feature::ALL {
+            if *feature == cloud {
+                continue;
+            }
+            assert!(feature.required_tier() <= ent.tier, "{feature:?} should be on for Pro");
+        }
+    }
+
+    #[test]
+    fn the_worker_gate_reads_the_same_cache_as_the_screen() {
+        let dir = temp_dir("worker-gate");
+        // No cache file: Free, and Free keeps dictation.
+        assert!(!feature_allowed(&dir, teletype_entitlements::Feature::CommandMode));
+        assert!(feature_allowed(&dir, teletype_entitlements::Feature::DictationCore));
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

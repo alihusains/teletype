@@ -2,6 +2,8 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTauriEvent } from "../lib/useTauriEvent";
 import { Icon } from "../components/Icon";
+import { ProLock } from "../components/ProLock";
+import { FEATURES, useFeatureAccess } from "../lib/featureAccess";
 import { Toggle } from "../settings/primitives";
 
 interface PipelineTrace {
@@ -137,6 +139,9 @@ const TOOLS: ToolRow[] = [
 ];
 
 export default function CommandModeScreen() {
+  // Pro gate: the whole screen is the paid feature. A Free user sees what it
+  // does and one button to the plans, and the rest of the app is untouched.
+  const gate = useFeatureAccess();
   const [enabled, setEnabled] = useState<boolean>(false);
   const [traces, setTraces] = useState<TraceEntry[]>([]);
   const [commandHotkey, setCommandHotkey] = useState<string>("");
@@ -217,6 +222,11 @@ export default function CommandModeScreen() {
       setDeciderModel(prev);
     }
   };
+
+  // Wait for the gate before drawing, so a paying user never sees the panel for
+  // a moment on the way in.
+  if (gate.loading) return null;
+  if (!gate.allowed(FEATURES.commandMode)) return <ProLock feature="command_mode" />;
 
   if (loading) {
     return (

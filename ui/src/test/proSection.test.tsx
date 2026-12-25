@@ -99,7 +99,7 @@ describe("Pro paywall section", () => {
   it("shows Free in the user's words and both plans at the yearly price", async () => {
     backend(FREE);
     render(<ProSection />);
-    await screen.findByText("You are on Free. Everything local is on.");
+    await screen.findByText("You are on Free. Dictation, cleanup, the dictionary and AutoText stay free.");
     expect(screen.getByText("$23.99")).toBeTruthy();
     expect(screen.getByText("$49.99")).toBeTruthy();
     expect(screen.getByText("save 33%")).toBeTruthy();
@@ -197,13 +197,13 @@ describe("Pro paywall section", () => {
 
     await waitFor(() => expect(vi.mocked(purchases.purchase)).toHaveBeenCalled());
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText("You are on Free. Everything local is on.")).toBeTruthy();
+    expect(screen.getByText("You are on Free. Dictation, cleanup, the dictionary and AutoText stay free.")).toBeTruthy();
   });
 
   it("falls back to Free when the entitlement command fails", async () => {
     backend(new Error("entitlement store unavailable"));
     render(<ProSection />);
-    await screen.findByText("You are on Free. Everything local is on.");
+    await screen.findByText("You are on Free. Dictation, cleanup, the dictionary and AutoText stay free.");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
   });

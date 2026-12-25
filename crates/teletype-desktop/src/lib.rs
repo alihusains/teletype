@@ -1417,6 +1417,7 @@ pub fn run() {
             // 2026-12-25). Read-only against the cached grant; the paste path
             // never calls these.
             commands::get_entitlement,
+            commands::get_feature_access,
             commands::get_pro_plans,
             commands::get_billing_config,
             commands::start_pro_checkout,

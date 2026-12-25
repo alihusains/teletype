@@ -56,6 +56,16 @@ mod tests {
     }
 
     #[test]
+    fn every_feature_has_a_unique_wire_name() {
+        let mut names: Vec<&str> = Feature::ALL.iter().map(|f| f.name()).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before, "two features share a wire name");
+        assert!(names.iter().all(|n| !n.is_empty() && n.is_ascii()));
+    }
+
+    #[test]
     fn free_never_pays_for_the_core() {
         let now = T0;
         let ent = resolve(None, now);

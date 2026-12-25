@@ -1057,13 +1057,26 @@ impl Session {
                             // when off, a refused command falls through to the
                             // plain dictation path below (like a failed
                             // extraction), with the refusal traced.
-                            let command_action = if settings.command_mode_enabled {
+                            // Two gates: the user's switch, and the plan. A
+                            // lapsed Pro install can still have the switch on,
+                            // so the plan is checked here, where the command
+                            // would run, and not only in the screen.
+                            let command_entitled = crate::commands::entitlements::feature_allowed(
+                                &state.data_dir,
+                                teletype_entitlements::Feature::CommandMode,
+                            );
+                            let command_action = if settings.command_mode_enabled && command_entitled {
                                 result.command.as_ref()
                             } else if result.command.is_some() {
-                                crate::log_entry(crate::LogLevel::Info, "command mode disabled: delivering transcript as text");
+                                let why = if settings.command_mode_enabled {
+                                    "command mode needs Pro: delivering transcript as text"
+                                } else {
+                                    "command mode disabled: delivering transcript as text"
+                                };
+                                crate::log_entry(crate::LogLevel::Info, why);
                                 trace_marks
                                     .command_events
-                                    .push("refused(command mode disabled)".into());
+                                    .push("refused(no command mode)".into());
                                 None
                             } else {
                                 None
