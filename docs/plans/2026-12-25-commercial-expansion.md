@@ -250,6 +250,16 @@ Tests: unit tests for grace, clock tamper, and missing grant; a test that Free
 still passes every core path; a UI test that the Licence screen renders in all
 four states (unknown, free, active, expired).
 
+**Status 2026-12-25:** shipped as `crates/teletype-entitlements` plus the
+account-based paywall in Settings → System (`ui/src/settings/ProSection.tsx`).
+Unit tests cover the crate (11) and the paywall (`ui/src/test/proSection.test.tsx`,
+6). The paywall was also opened in the browser preview at `?pro`, `?pro=grace`,
+`?pro=expired` and `?pro=unverifiable`. It has **not** been seen inside the native
+Tauri window: that check needs a click path through Settings → System, which the
+headless screen capture on this host could not drive. The command
+`cached_grant()` in `crates/teletype-desktop/src/commands/entitlements.rs` is the
+single place where a real account service will replace the cache read.
+
 ### Phase E — Pro local features
 
 Gate only what is already built and measurable: premium polish models, per-app
