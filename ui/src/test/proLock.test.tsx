@@ -103,10 +103,10 @@ describe("ProLock panel", () => {
     expect(screen.getByRole("button", { name: "See plans" })).toBeTruthy();
   });
 
-  it("opens the plans in Settings → System", () => {
+  it("opens the Teletype Pro page", () => {
     render(<ProLock feature="learning_loop" />);
     fireEvent.click(screen.getByRole("button", { name: "See plans" }));
-    expect(vi.mocked(emit)).toHaveBeenCalledWith("navigate", "settings:system");
+    expect(vi.mocked(emit)).toHaveBeenCalledWith("navigate", "pro");
   });
 });
 

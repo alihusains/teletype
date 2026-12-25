@@ -17,6 +17,7 @@ import TransformsScreen from "./screens/TransformsScreen";
 import AutoTextScreen from "./screens/AutoTextScreen";
 import ModelsScreen from "./screens/ModelsScreen";
 import SettingsScreen from "./screens/SettingsScreen";
+import ProScreen from "./screens/ProScreen";
 import { isSettingsTab, type SettingsTabId } from "./settings/tabs/shared";
 import OnboardingScreen from "./screens/OnboardingScreen";
 import { shouldShowPermissionRepair, type Permission } from "./lib/permissions";
@@ -35,6 +36,7 @@ type Screen =
   | "notetaker"
   | "models"
   | "settings"
+  | "pro"
   | "developer";
 
 // Grouped sidebar (item 11): items are arranged into product sections so the
@@ -71,6 +73,12 @@ const NAV_GROUPS_BASE: { label: string; items: NavItem[] }[] = [
       { id: "models", label: "Models", icon: "models" },
       { id: "settings", label: "Settings", icon: "settings" },
     ],
+  },
+  {
+    // Last group, after the features it explains: the plan page is where a
+    // user lands once the lock or the sidebar has shown them what Pro is.
+    label: "Plan",
+    items: [{ id: "pro", label: "Teletype Pro", icon: "sparkles" }],
   },
 ];
 
@@ -786,6 +794,9 @@ export default function App() {
           </div>
           <div style={{ display: screen === "models" ? "block" : "none" }}>
             <ModelsScreen active={screen === "models"} />
+          </div>
+          <div style={{ display: screen === "pro" ? "block" : "none" }}>
+            <ProScreen />
           </div>
           <div style={{ display: screen === "settings" ? "block" : "none" }}>
             <SettingsScreen active={screen === "settings"} focusShortcuts={focusShortcuts} tab={settingsTab} />

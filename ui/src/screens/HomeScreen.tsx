@@ -6,7 +6,8 @@ import { LoadFailed, LoadingRow } from "../components/StateRows";
 import { confirmDialog } from "../lib/dialogs";
 import { errorMessage } from "../lib/errors";
 import { ShieldIcon } from "../lib/PrivacyBadge";
-import { useTauriEvent } from "../lib/useTauriEvent";
+import { navigateTo, useTauriEvent } from "../lib/useTauriEvent";
+import { useFeatureAccess } from "../lib/featureAccess";
 import { useResource } from "../lib/writeGuard";
 import { ReadinessPanel, useRuntimeStatus } from "../lib/runtimeStatus";
 
@@ -68,6 +69,9 @@ export default function HomeScreen({
   active?: boolean;
 }) {
   const [privacyDismissed, setPrivacyDismissed] = useState(loadPrivacyDismissed);
+  // The plan card hides itself on Pro, and while the answer is still loading.
+  const access = useFeatureAccess();
+  const pro = { active: access.access.tier !== "free" || access.loading };
 
   // Real runtime state, polled on a coarse cadence. This replaces the old
   // `modelReady` boolean, which was computed as
@@ -437,6 +441,63 @@ export default function HomeScreen({
                 <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
                   <path d="M18 6 6 18M6 6l12 12" />
                 </svg>
+              </button>
+            </div>
+          )}
+
+          {/* Plan card. Shown only while the install is on Free: a paying user
+              does not need to be sold what they already have. */}
+          {!pro.active && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                background: "var(--surface)",
+                border: "1px solid var(--border-subtle)",
+                borderRadius: "var(--radius)",
+                padding: "15px 16px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <span
+                  aria-hidden
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 10,
+                    background: "var(--accent-soft)",
+                    color: "var(--accent)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <Icon name="sparkles" size={16} />
+                </span>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Teletype Pro</div>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                Speak actions instead of typing them, and let the app learn from your
+                edits. Everything you have now stays free.
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateTo("pro")}
+                style={{
+                  alignSelf: "flex-start",
+                  padding: "7px 14px",
+                  borderRadius: "var(--radius-pill)",
+                  border: "1px solid var(--border-strong)",
+                  background: "transparent",
+                  color: "var(--text)",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                See what Pro adds
               </button>
             </div>
           )}

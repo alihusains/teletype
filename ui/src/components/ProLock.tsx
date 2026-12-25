@@ -3,8 +3,9 @@
 // Rules it follows:
 // - It says what the feature does, in one line, before it mentions money.
 // - It never blames the user and never shows a countdown or a "limited offer".
-// - One button. It opens Settings → System, where the plans already are; this
-//   panel does not sell anything itself.
+// - One button. It opens the Teletype Pro page (`pro`), which shows Free in
+//   full, the paid features and the checkout; this panel does not sell
+//   anything itself.
 // - It is a panel, not a wall: the rest of the screen stays usable, and the
 //   Free features it names are true (they are rows in FEATURE_TABLE).
 
@@ -108,7 +109,7 @@ export function ProLock({ feature }: { feature: LockedFeature }) {
       <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <button
           type="button"
-          onClick={() => navigateTo("settings:system")}
+          onClick={() => navigateTo("pro")}
           style={{
             padding: "8px 16px",
             fontSize: "var(--text-xs)",
