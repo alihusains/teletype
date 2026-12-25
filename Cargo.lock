@@ -6926,6 +6926,7 @@ dependencies = [
  "teletype-apple",
  "teletype-core",
  "teletype-decider",
+ "teletype-entitlements",
  "teletype-fluid",
  "teletype-inference",
  "teletype-speech",
@@ -6935,6 +6936,15 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "teletype-entitlements"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

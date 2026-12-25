@@ -12,6 +12,7 @@ members = [
     "crates/teletype-desktop",
     "crates/teletype-eval",
     "crates/teletype-decider",
+    "crates/teletype-entitlements",
 ]
 exclude = [
     "crates/teletype-core/fuzz",

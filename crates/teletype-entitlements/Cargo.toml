@@ -1,0 +1,15 @@
+[package]
+name = "teletype-entitlements"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tier table, subscription grant and offline grace for Teletype Pro. Answers questions; never touches audio, text or the paste path."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

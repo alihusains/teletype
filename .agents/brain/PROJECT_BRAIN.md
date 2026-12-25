@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=efa9834 updated=2026-11-29 -->
+<!-- brain-freshness: version=v0.3.0 head=409ecc1 updated=2026-12-25 -->
 
 This file is the durable working memory for this project.
 
@@ -19,6 +19,16 @@ Teletype
 Local-first cross-platform voice dictation app: hold a hotkey, speak, get text
 transcribed on-device and typed into the focused app, with deterministic cleanup,
 AutoText snippets, text transforms, and optional local/remote LLM polish.
+
+**Open proposal (2026-12-25, no code written):** a commercial-expansion package
+asks to sign/notarize macOS, verify Windows on real hardware, and add a paid
+Pro tier via RevenueCat. It **conflicts with D001** ("open source forever,
+never commercial") and is unapproved. Source: `docs/plans/2026-12-25-*.md` and
+`ROADMAP.md` §17. Verified while writing it: macOS signing wiring already
+exists (`crates/teletype-desktop/Entitlements.plist`, the Apple preflight and
+notarize step in `release.yml`), the Windows installer is already NSIS `.exe`,
+and OCR is the only Windows context piece with no code at all. Do not describe
+Teletype as commercial until the owner changes D001.
 
 **Current status:**
 Feature-rich and working on macOS. **Do not describe the product as "at parity
@@ -758,7 +768,11 @@ Only record durable decisions here.
 
 **Date:** 2026-09-22
 
-**Status:** accepted
+**Status:** accepted, amended 2026-12-25
+
+**Update (2026-12-25):** the "never commercial" clause is superseded by **D055**
+(the owner approved signed distribution and a paid Pro tier). The MIT licence
+clause and the "never re-host or bundle publisher weights" clause still stand.
 
 **Decision:**
 Teletype remains open source and non-commercial. Publisher weights (when a
@@ -3035,6 +3049,115 @@ reader anyway).
 (1 + 23 passed), `cargo test -p teletype-core --test ipc_contract` (11 passed),
 `cargo test -p teletype-desktop --lib settings_registry` (8 passed). Still open: Windows
 UI parity, model-quality evals G8/G9, a real Flow comparison.
+
+### Decision D055
+
+**Title:** Signed distribution plus a paid Pro tier; the app stays MIT
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("proceed ahead autonomously" in
+answer to the plan); amended by D056 on 2026-12-25 (subscription, not a licence
+key). Phases A and B are verified; the entitlement crate and the paywall exist.
+
+**Decision:**
+1. D001's "never commercial" clause no longer applies. Teletype may sell a
+   **Pro** tier. The licence stays **MIT**, and publisher model weights are
+   still never re-hosted or bundled.
+2. Pro is an **account subscription** plus services, not a source
+   restriction: signed installers, updates, premium local polish models,
+   per-app style routing and learning, Command Mode, batch file transcription,
+   priority support, and an optional metered cloud polish (text only, never
+   audio). See D056 for the prices; the licence-key idea is dropped.
+3. Core dictation, deterministic cleanup, dictionary, AutoText, history and
+   insights stay free forever. No word meter.
+4. The free tier makes **zero** network calls and needs no account. A paid
+   account makes one entitlement call (session token, build number), documented
+   in the README before release.
+5. RevenueCat is the entitlement record; RevenueCat Web Billing (Stripe) is
+   the first checkout, behind a thin proxy that holds the secret key.
+6. Windows keeps the NSIS `.exe`; no MSI. macOS uses Developer ID plus
+   notarization, not the Mac App Store (the sandbox forbids AX injection and
+   the `llama-server` subprocess).
+
+**Context:**
+The owner asked for a two-phase expansion (signed distribution, then a business
+model with RevenueCat) and approved the plan on 2026-12-25. D001 conflicted and
+was surfaced before any code was written.
+
+**Alternatives considered:**
+Relicense to FSL/BUSL (rejected: kills the auditability claim). Charge for
+dictation with word limits (rejected: every rival gives local dictation away).
+Skip RevenueCat and sell with Paddle or Lemon Squeezy (kept open; RevenueCat
+supports Paddle as a billing engine).
+
+**Known cost:**
+a local gate is soft — a determined user can patch it out. That is accepted.
+
+**Evidence / source:**
+`docs/plans/2026-12-25-commercial-expansion.md` (phases A-F),
+`docs/plans/2026-12-25-market-research.md`,
+`docs/plans/2026-12-25-revenuecat-integration.md`, `ROADMAP.md` §17.
+Verified while writing: macOS signing wiring already exists
+(`crates/teletype-desktop/Entitlements.plist`, the Apple preflight and
+notarize step in `.github/workflows/release.yml`); the Windows installer is
+already NSIS `.exe`; OCR is the only Windows context piece with no code.
+Phase B assertions were added to `release.yml` on 2026-12-25 and checked for
+YAML and Python syntax only — the workflow has not been run.
+On 2026-12-25 the Apple path was proven end to end on this Mac: a Developer ID
+Application certificate (team `3477R2P24R`, expires 2027-02-01) with its private
+key in the login keychain signed a probe app with the hardened runtime and a
+trusted timestamp, and Apple's notary service returned `Accepted`. See
+`docs/signing-evidence-2026-12-25.md`. The real bundle has not been signed yet.
+
+### Decision D056
+
+**Title:** SaaS subscription at the bottom of the market; entitlement belongs to
+an account
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("go with the lowest price packages
+and this will be SaaS based product") and frozen
+
+**Decision:**
+1. Sold as a **subscription (SaaS)**. There is no lifetime licence, and the
+   licence-key design in D055 is dropped.
+2. Prices, frozen: **Pro $2.99/month or $23.99/year**; **Pro + Cloud $5.99/month
+   or $49.99/year**. Yearly is the default on the pricing card.
+3. The cheapest subscription competitor is Oreen at $2.99/month (cloud only,
+   metered) and $24.99/year. Pro matches the monthly price and is $1 under the
+   yearly one, while staying local-first.
+4. Entitlement is account state on our own service (Cloudflare Worker + D1 +
+   RevenueCat webhook), not a key in the binary. The app holds a session token
+   and a cached signed grant; the RevenueCat secret key never leaves the
+   service.
+5. Fourteen days of offline grace. A clock that went backwards, a corrupt
+   cache or a server error falls back to Free and never locks the app.
+
+**Context:**
+The owner asked for the lowest packages in the market and confirmed the product
+is SaaS. Market research on 2026-12-25 found the cheap end of the category
+(Oreen $2.99, KeycoBoard $3.99, Ratschn €4, WhisperJot $5) undercuts every
+headline app, so pricing above $8.49 would have lost on price with no story to
+defend it.
+
+**Alternatives considered:**
+Match Superwhisper at $8.49/month (rejected: 2.8x the cheapest rival). Charge
+once, like VoiceInk at $39 (rejected by the owner: not SaaS, and it funds no
+updates, notarization or cloud minutes). Anonymous device UUID instead of an
+account (rejected: cannot survive a reinstall or cover two machines).
+
+**Known cost:**
+At $2.99 a card fee near $0.36 per charge takes about 12% of monthly revenue.
+The yearly plan is the default for that reason. Never discount below $2.99.
+
+**Evidence / source:**
+`docs/plans/2026-12-25-market-research.md` §3.1-3.2 (prices checked
+2026-12-25), `docs/plans/2026-12-25-revenuecat-integration.md` §1,
+`crates/teletype-entitlements` (tier table, grant, grace, 11 tests passing),
+`crates/teletype-desktop/src/commands/entitlements.rs`,
+`ui/src/settings/ProSection.tsx`.
 
 ## 8. Known constraints
 

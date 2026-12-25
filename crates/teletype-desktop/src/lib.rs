@@ -1413,6 +1413,12 @@ pub fn run() {
             // Hidden settings line and reset (B4)
             commands::get_hidden_settings_diff,
             commands::reset_hidden_settings,
+            // Teletype Pro: entitlement, plans and checkout (pricing decision
+            // 2026-12-25). Read-only against the cached grant; the paste path
+            // never calls these.
+            commands::get_entitlement,
+            commands::get_pro_plans,
+            commands::start_pro_checkout,
             // Style categories (B2)
             commands::get_style_categories,
             commands::set_category_style,
