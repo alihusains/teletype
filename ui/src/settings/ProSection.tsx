@@ -10,7 +10,8 @@
 //
 // All prices come from Rust (`get_pro_plans`), so the UI cannot invent one.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { errorMessage } from "../lib/errors";
 import {
   formatCents,
@@ -22,6 +23,7 @@ import {
   type Entitlement,
   type Plan,
 } from "../lib/entitlement";
+import { buy, readStoreTier, type BillingConfig, type StoreTier } from "../lib/revenuecat";
 import { Chip, Row, Section, SecondaryButton } from "./primitives";
 
 type Billing = "yearly" | "monthly";
@@ -49,17 +51,68 @@ export function ProSection() {
   const [billing, setBilling] = useState<Billing>("yearly");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Billing setup comes from Rust. When it is off, the section behaves as it
+  // always has: the cached grant decides, and nothing here loads the SDK.
+  const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
+  const [storeTier, setStoreTier] = useState<StoreTier | null>(null);
+  // RevenueCat draws its checkout form into this element, so the purchase
+  // happens inside the app instead of a browser tab.
+  const checkoutRef = useRef<HTMLDivElement | null>(null);
 
-  const stateLine = (STATE_LINE[entitlement.status] ?? STATE_LINE.free)(entitlement);
-  const pro = isPro(entitlement);
+  useEffect(() => {
+    let alive = true;
+    invoke<BillingConfig>("get_billing_config")
+      .then((config) => {
+        if (alive) setBillingConfig(config);
+      })
+      .catch(() => {
+        // Billing setup unknown: behave as off, never block the screen.
+        if (alive) setBillingConfig(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
-  async function buy(plan: Plan) {
+  useEffect(() => {
+    if (!billingConfig?.configured) return;
+    let alive = true;
+    readStoreTier(billingConfig).then((tier) => {
+      if (alive && tier) setStoreTier(tier);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [billingConfig]);
+
+  // The store answer wins when it exists, because it is the source of truth
+  // for a web purchase; the cached grant covers offline and unconfigured runs.
+  const tier = storeTier ?? entitlement.tier;
+  const pro = storeTier ? storeTier !== "free" : isPro(entitlement);
+  const cachedLine = (STATE_LINE[entitlement.status] ?? STATE_LINE.free)(entitlement);
+  const stateLine =
+    storeTier && storeTier !== "free" && entitlement.status === "free"
+      ? "Pro is active."
+      : cachedLine;
+
+  async function choosePlan(plan: Plan) {
     setBusy(plan.id);
     setError(null);
     try {
-      await startCheckout(plan.id);
-      // The service confirms the purchase; the screen re-reads when it does.
-      refresh();
+      if (billingConfig?.configured) {
+        const next = await buy(
+          plan.id,
+          billing,
+          billingConfig,
+          checkoutRef.current ?? undefined,
+        );
+        // A cancel leaves everything as it was; a purchase re-reads the store.
+        if (next) setStoreTier(next);
+        refresh();
+      } else {
+        await startCheckout(plan.id);
+        refresh();
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -120,11 +173,20 @@ export function ProSection() {
               plan={plan}
               billing={billing}
               busy={busy === plan.id}
-              current={pro && entitlement.tier === plan.id}
-              onBuy={() => buy(plan)}
+              current={pro && tier === plan.id}
+              onBuy={() => choosePlan(plan)}
             />
           ))}
         </div>
+
+        {/* RevenueCat mounts its checkout form here, inside the app. Empty and
+            collapsed until a purchase starts, so it never shifts the page. */}
+        <div
+          ref={checkoutRef}
+          data-pro-checkout
+          hidden={busy === null}
+          style={{ marginTop: busy ? 12 : 0 }}
+        />
 
         <p
           style={{
@@ -150,8 +212,7 @@ export function ProSection() {
       >
         <SecondaryButton
           onClick={() =>
-            startCheckout(pro ? "manage" : "pro")
-              .catch((err) => setError(errorMessage(err)))
+            startCheckout(pro ? "manage" : "pro").catch((err) => setError(errorMessage(err)))
           }
         >
           {pro ? "Manage" : "View plans"}

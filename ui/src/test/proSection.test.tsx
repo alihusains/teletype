@@ -12,7 +12,18 @@ import { invoke } from "@tauri-apps/api/core";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../lib/dialogs", () => ({ openExternal: vi.fn(async () => {}) }));
 
+// The SDK is imported lazily, only when billing is configured.
+const purchases = {
+  getCustomerInfo: vi.fn(),
+  getOfferings: vi.fn(),
+  purchase: vi.fn(),
+};
+vi.mock("@revenuecat/purchases-js", () => ({
+  Purchases: { configure: vi.fn(() => purchases) },
+}));
+
 import { ProSection } from "../settings/ProSection";
+import { __resetRevenueCatForTests } from "../lib/revenuecat";
 
 const PLANS = [
   {
@@ -53,19 +64,34 @@ const ACTIVE = {
   evaluatedAt: 1700000000,
 };
 
-function backend(entitlement: unknown, plans: unknown[] = PLANS) {
+const BILLING_OFF = {
+  configured: false,
+  webApiKey: "",
+  appUserId: "teletype_test",
+  entitlementId: "pro",
+  cloudEntitlementId: "cloud",
+};
+
+const BILLING_ON = { ...BILLING_OFF, configured: true, webApiKey: "rcb_test_key" };
+
+function backend(entitlement: unknown, plans: unknown[] = PLANS, billing = BILLING_OFF) {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     if (cmd === "get_entitlement") {
       if (entitlement instanceof Error) throw entitlement;
       return entitlement;
     }
     if (cmd === "get_pro_plans") return plans;
+    if (cmd === "get_billing_config") return billing;
     throw new Error(`[test] unexpected invoke: ${cmd}`);
   });
 }
 
 beforeEach(() => {
   vi.mocked(invoke).mockReset();
+  vi.mocked(purchases.getCustomerInfo).mockReset();
+  vi.mocked(purchases.getOfferings).mockReset();
+  vi.mocked(purchases.purchase).mockReset();
+  __resetRevenueCatForTests();
 });
 afterEach(() => cleanup());
 
@@ -124,8 +150,58 @@ describe("Pro paywall section", () => {
     await waitFor(() => expect(vi.mocked(openExternal)).toHaveBeenCalledWith("https://teletype.app/pro"));
   });
 
+  it("reads the plan from RevenueCat when billing is set up", async () => {
+    backend(FREE, PLANS, BILLING_ON);
+    vi.mocked(purchases.getCustomerInfo).mockResolvedValue({
+      entitlements: { active: { pro: { identifier: "pro" } } },
+    } as never);
+    render(<ProSection />);
+    await screen.findByText("Pro is active.");
+    expect(screen.getByText("Your plan")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Choose Pro" })).toBeNull();
+  });
+
+  it("ran a checkout for the chosen package inside the app", async () => {
+    backend(FREE, PLANS, BILLING_ON);
+    vi.mocked(purchases.getCustomerInfo).mockResolvedValue({ entitlements: { active: {} } } as never);
+    const pkg = { identifier: "pro_yearly" };
+    vi.mocked(purchases.getOfferings).mockResolvedValue({
+      current: { packagesById: { pro_yearly: pkg } },
+    } as never);
+    vi.mocked(purchases.purchase).mockResolvedValue({
+      customerInfo: { entitlements: { active: { pro: { identifier: "pro" } } } },
+    } as never);
+
+    render(<ProSection />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Pro" }));
+
+    await waitFor(() => expect(vi.mocked(purchases.purchase)).toHaveBeenCalledTimes(1));
+    const params = vi.mocked(purchases.purchase).mock.calls[0][0];
+    expect(params.rcPackage).toBe(pkg);
+    // The checkout mounts in our own element, so the user stays in the app.
+    expect(params.htmlTarget).toBeTruthy();
+    await screen.findByText("Pro is active.");
+  });
+
+  it("treats a cancelled checkout as no change, not an error", async () => {
+    backend(FREE, PLANS, BILLING_ON);
+    vi.mocked(purchases.getCustomerInfo).mockResolvedValue({ entitlements: { active: {} } } as never);
+    const pkg = { identifier: "pro_yearly" };
+    vi.mocked(purchases.getOfferings).mockResolvedValue({
+      current: { packagesById: { pro_yearly: pkg } },
+    } as never);
+    vi.mocked(purchases.purchase).mockRejectedValue({ errorCode: 1 });
+
+    render(<ProSection />);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose Pro" }));
+
+    await waitFor(() => expect(vi.mocked(purchases.purchase)).toHaveBeenCalled());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("You are on Free. Everything local is on.")).toBeTruthy();
+  });
+
   it("falls back to Free when the entitlement command fails", async () => {
-    backend(new Error("service unreachable"));
+    backend(new Error("entitlement store unavailable"));
     render(<ProSection />);
     await screen.findByText("You are on Free. Everything local is on.");
     expect(screen.queryByRole("alert")).toBeNull();

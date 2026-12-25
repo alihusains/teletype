@@ -1185,6 +1185,16 @@ export function installBrowserPreview(): void {
           evaluatedAt: now,
         };
       }
+      if (cmd === "get_billing_config") {
+        // The preview has no RevenueCat project, so billing is off here.
+        return {
+          configured: false,
+          webApiKey: "",
+          appUserId: "preview",
+          entitlementId: "pro",
+          cloudEntitlementId: "cloud",
+        };
+      }
       if (cmd === "start_pro_checkout") {
         // The browser preview must not navigate away from the screen being
         // reviewed, so the checkout URL is returned but never opened.

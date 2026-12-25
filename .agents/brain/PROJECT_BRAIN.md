@@ -3075,7 +3075,8 @@ key). Phases A and B are verified; the entitlement crate and the paywall exist.
    account makes one entitlement call (session token, build number), documented
    in the README before release.
 5. RevenueCat is the entitlement record; RevenueCat Web Billing (Stripe) is
-   the first checkout, behind a thin proxy that holds the secret key.
+   the checkout, run in the app's own webview with the **public** web key. No
+   Teletype server sits in front of it (D057, 2026-12-25).
 6. Windows keeps the NSIS `.exe`; no MSI. macOS uses Developer ID plus
    notarization, not the Mac App Store (the sandbox forbids AX injection and
    the `llama-server` subprocess).
@@ -3128,12 +3129,12 @@ and this will be SaaS based product") and frozen
 3. The cheapest subscription competitor is Oreen at $2.99/month (cloud only,
    metered) and $24.99/year. Pro matches the monthly price and is $1 under the
    yearly one, while staying local-first.
-4. Entitlement is account state on our own service (Cloudflare Worker + D1 +
-   RevenueCat webhook), not a key in the binary. The app holds a session token
-   and a cached signed grant; the RevenueCat secret key never leaves the
-   service.
+4. ~~Entitlement is account state on our own service (Cloudflare Worker + D1 +
+   RevenueCat webhook)~~ — superseded by D057: the app talks to RevenueCat's
+   Web SDK directly with the public web key and a random per-install app user
+   id, and keeps a cached grant for offline use.
 5. Fourteen days of offline grace. A clock that went backwards, a corrupt
-   cache or a server error falls back to Free and never locks the app.
+   cache or a store error falls back to Free and never locks the app.
 
 **Context:**
 The owner asked for the lowest packages in the market and confirmed the product
@@ -3158,6 +3159,58 @@ The yearly plan is the default for that reason. Never discount below $2.99.
 `crates/teletype-entitlements` (tier table, grant, grace, 11 tests passing),
 `crates/teletype-desktop/src/commands/entitlements.rs`,
 `ui/src/settings/ProSection.tsx`.
+
+### Decision D057
+
+**Title:** Billing is client-side RevenueCat Web SDK; there is no Teletype server
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("simply use revenuecat webview
+paywall"), implemented
+
+**Decision:**
+1. The app talks to RevenueCat directly, from its own webview, with
+   `@revenuecat/purchases-js` and the **public** Web Billing key (`rcb_...`).
+   `purchases.purchase({ rcPackage, htmlTarget })` draws the checkout into an
+   element inside Settings → System, so the user never leaves the app.
+2. No Cloudflare Worker, no D1, no webhook, no session token. Delete the plan
+   for one rather than build it.
+3. The app user id is a random `teletype_<uuid>` created once and kept in
+   `<data dir>/account.json`. There is no sign-in.
+4. Two entitlements in the RevenueCat dashboard: `pro` and `cloud` (cloud
+   implies pro). Package ids are `<plan>_<period>`: `pro_monthly`,
+   `pro_yearly`, `pro_cloud_monthly`, `pro_cloud_yearly`.
+5. The key is read from `TELETYPE_REVENUECAT_WEB_KEY` or
+   `<data dir>/billing.json` (`{"revenuecatWebKey": "rcb_..."}`). A key that
+   does not start with `rcb_` is refused and billing stays off — this makes a
+   pasted secret key a visible no-op instead of a leak.
+6. Billing off is a normal state: the screen shows the cached grant and Free.
+
+**Context:**
+The owner asked why a hosting account was needed at all. The answer: a server
+was only there to keep the RevenueCat *secret* key off the client and to gate
+something a server delivers. Teletype gates its own local features, so the
+public key and the Web SDK cover the whole flow. See
+https://www.revenuecat.com/docs/web/web-billing/web-sdk (read 2026-12-25).
+
+**Alternatives considered:**
+Cloudflare Worker + D1 + webhook (the earlier plan; rejected by the owner as
+needless hosting and an extra failure mode). RevenueCat-hosted paywall via
+`presentPaywall()` (kept as a one-line switch; not used, because the designed
+paywall already exists and is tested).
+
+**Known cost:**
+the gate is enforced on the user's machine, so a local edit can unlock Pro.
+Accepted: the app is MIT and ships all its code. Nothing is served from a
+server, so there is no server-side value to protect.
+
+**Evidence / source:**
+`ui/src/lib/revenuecat.ts`,
+`crates/teletype-desktop/src/commands/entitlements.rs` (`get_billing_config`,
+key + app-user-id rules, 4 tests), `ui/src/test/proSection.test.tsx` (9 tests
+incl. store entitlement, in-app checkout, cancel).
+Not verified: a live purchase — no RevenueCat project or web key exists yet.
 
 ## 8. Known constraints
 

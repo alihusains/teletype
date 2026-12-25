@@ -1418,6 +1418,7 @@ pub fn run() {
             // never calls these.
             commands::get_entitlement,
             commands::get_pro_plans,
+            commands::get_billing_config,
             commands::start_pro_checkout,
             // Style categories (B2)
             commands::get_style_categories,

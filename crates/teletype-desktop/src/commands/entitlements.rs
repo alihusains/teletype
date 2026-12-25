@@ -5,12 +5,13 @@
 //!   draw from the answer; nothing on the dictation path calls this module.
 //! - A gate hides a control. It never breaks a take, never blocks a paste and
 //!   never loses text.
-//! - No secret in the binary. The app asks the Teletype service with the
-//!   account's session token; the RevenueCat secret key stays on the service.
+//! - No secret in the binary. Billing runs through RevenueCat's Web SDK in the
+//!   app's own webview, with the **public** web key (`rcb_...`). The RevenueCat
+//!   secret key is never used here, so the app needs no server of its own.
 //!
-//! Until the service exists, this reads the cached grant and reports Free. The
-//! shape is final so the service client is a drop-in: replace [`crate::commands::entitlements::cached_grant`]
-//! with a fetch, keep everything else.
+//! [`get_billing_config`] tells the webview whether billing is set up and which
+//! stable app user id to buy under. When it is not set up, the screen falls back
+//! to the cached grant and reports Free.
 
 use super::*;
 use crate::AppState;
@@ -124,6 +125,91 @@ fn view(ent: &Entitlement) -> EntitlementView {
         granted_tier: ent.granted_tier.as_str(),
         evaluated_at: ent.evaluated_at,
     }
+}
+
+/// What the webview needs to talk to RevenueCat's Web SDK.
+///
+/// The key is public by design: RevenueCat's web keys start with `rcb_` and are
+/// meant to ship inside the client. A secret key (`sk_`) here would be a bug.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingConfigView {
+    /// True only when a public web key is present and well formed.
+    pub configured: bool,
+    /// The public Web Billing key, or `""` when unset.
+    pub web_api_key: String,
+    /// A stable id for this install, generated once and kept in the data dir.
+    pub app_user_id: String,
+    /// Entitlement that unlocks Pro.
+    pub entitlement_id: &'static str,
+    /// Entitlement that adds the hosted model. Active means `pro_cloud`.
+    pub cloud_entitlement_id: &'static str,
+}
+
+/// Entitlement ids, matching the RevenueCat dashboard.
+pub const ENTITLEMENT_PRO: &str = "pro";
+/// A second, additive entitlement so the app can tell the two plans apart.
+pub const ENTITLEMENT_CLOUD: &str = "cloud";
+
+/// Read the public web key from the environment or `<data dir>/billing.json`.
+///
+/// The file lets a built app be set up without a rebuild; the env var is for
+/// development. A missing key is normal, and means billing is off.
+fn web_api_key(data_dir: &std::path::Path) -> String {
+    if let Ok(key) = std::env::var("TELETYPE_REVENUECAT_WEB_KEY") {
+        return key.trim().to_string();
+    }
+    let path = data_dir.join("billing.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return String::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return String::new();
+    };
+    value
+        .get("revenuecatWebKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// This install's stable app user id, created on first call.
+///
+/// RevenueCat's web SDK wants an id we own. A random, persistent id keeps the
+/// purchase tied to this machine without an account and without a server.
+fn app_user_id(data_dir: &std::path::Path) -> String {
+    let path = data_dir.join("account.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(id) = value.get("appUserId").and_then(|v| v.as_str()) {
+                if !id.trim().is_empty() {
+                    return id.to_string();
+                }
+            }
+        }
+    }
+    let id = format!("teletype_{}", uuid::Uuid::new_v4());
+    let payload = serde_json::json!({ "appUserId": id });
+    // A failed write is not fatal: the id is still valid for this run, and a
+    // later launch simply makes a new one before any purchase exists.
+    let _ = std::fs::write(&path, payload.to_string());
+    id
+}
+
+/// Whether billing is configured, and how the webview should set it up.
+#[tauri::command]
+pub fn get_billing_config(state: State<'_, AppState>) -> CommandResult<BillingConfigView> {
+    let key = web_api_key(&state.data_dir);
+    Ok(BillingConfigView {
+        // A secret key must never reach the client: refuse it loudly instead of
+        // shipping it into the webview.
+        configured: key.starts_with("rcb_"),
+        web_api_key: if key.starts_with("rcb_") { key } else { String::new() },
+        app_user_id: app_user_id(&state.data_dir),
+        entitlement_id: ENTITLEMENT_PRO,
+        cloud_entitlement_id: ENTITLEMENT_CLOUD,
+    })
 }
 
 /// The cached grant for this account, or `None`.
@@ -249,5 +335,53 @@ mod tests {
         assert_eq!(v.status, "expired");
         assert_eq!(v.tier, "free");
         assert_eq!(v.granted_tier, "pro_cloud");
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "teletype-billing-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn a_missing_key_means_billing_is_off() {
+        let dir = temp_dir("nokey");
+        assert_eq!(web_api_key(&dir), "");
+    }
+
+    #[test]
+    fn the_key_is_read_from_billing_json() {
+        let dir = temp_dir("filekey");
+        std::fs::write(
+            dir.join("billing.json"),
+            r#"{"revenuecatWebKey":"  rcb_test_123  "}"#,
+        )
+        .unwrap();
+        assert_eq!(web_api_key(&dir), "rcb_test_123", "trimmed");
+    }
+
+    #[test]
+    fn a_secret_key_is_refused() {
+        let dir = temp_dir("seckey");
+        std::fs::write(dir.join("billing.json"), r#"{"revenuecatWebKey":"sk_live_x"}"#).unwrap();
+        let key = web_api_key(&dir);
+        assert!(
+            !key.starts_with("rcb_"),
+            "a secret key never counts as configured"
+        );
+    }
+
+    #[test]
+    fn the_app_user_id_is_created_once_and_reused() {
+        let dir = temp_dir("userid");
+        let first = app_user_id(&dir);
+        assert!(first.starts_with("teletype_"), "got {first}");
+        assert_eq!(app_user_id(&dir), first, "a second call must not invent a new id");
+        // A fresh install gets a different id, so two people never share a grant.
+        assert_ne!(app_user_id(&temp_dir("other")), first);
     }
 }

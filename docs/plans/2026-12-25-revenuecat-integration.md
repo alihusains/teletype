@@ -1,9 +1,13 @@
 # RevenueCat integration architecture (proposal)
 
 Date: 2026-12-25
-Status: proposal, revised for a SaaS (account-based) product. Owner decision on
-2026-12-25: the product is sold as a subscription, the lowest price in the
-market, so entitlement is an **account**, not a licence key.
+Status: **superseded in part (2026-12-25).** The product is still sold as a
+subscription at the lowest price in the market, but there is **no Teletype
+server**: billing runs in the app's own webview through RevenueCat's Web SDK
+(`@revenuecat/purchases-js`) with the public web key. See D057 in
+`.agents/brain/PROJECT_BRAIN.md` and `ui/src/lib/revenuecat.ts`. The sections
+below that describe a Cloudflare Worker, D1, a webhook or a session token are
+history, not the plan.
 
 ## 1. The constraint that shapes everything
 
