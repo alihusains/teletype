@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=a0eca8d updated=2026-12-25 -->
+<!-- brain-freshness: version=v0.3.0 head=5e45c18 updated=2026-12-25 -->
 
 This file is the durable working memory for this project.
 
@@ -3285,6 +3285,64 @@ on Command Mode and `See plans` landing on Settings → System; seen in the
 browser preview: the same panel, the unlocked screen at `?pro=active`, and the
 new paywall bullets. Not seen: a purchase unlocking the features, because no
 sandbox purchase has been made yet.
+
+### Decision D059
+
+**Title:** The Teletype Pro page is the one destination for "see plans"
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("make sure our app highlights all
+the USP... in a premium way... a section for subscription and a nice cta")
+
+**Decision:**
+1. `ui/src/screens/ProScreen.tsx` (sidebar group "Plan", id `pro`) is the paywall
+   page. Every "see plans" path now ends there: the `ProLock` panel, the Home
+   plan card (shown only on Free) and the sidebar entry. This supersedes
+   D058 item 6, which sent `See plans` to Settings → System.
+2. Order is fixed: Free first and in full (six rows), then the two features Pro
+   actually gates with a small CSS demo and a "How" line each, then a Free/Pro
+   table, then the plans. A paywall that hides what Free keeps reads as a
+   ransom note.
+3. Rows that are not built (per-app styles, larger local models) say "In
+   development" in the table and are not on a plan card until they are gated.
+4. Checkout is not duplicated: the page embeds `ProSection`, so Settings →
+   System and the Pro page share one set of plan cards and one checkout.
+5. The page uses only `useFeatureAccess` for locked/unlocked badges; it never
+   compares tiers itself (D058 item 3).
+
+**Evidence / source:**
+`ui/src/screens/ProScreen.tsx`, `ui/src/screens/proScreen.css`,
+`ui/src/test/proScreen.test.tsx` (6 tests), `ui/src/App.tsx` (nav + route),
+`ui/src/screens/HomeScreen.tsx` (plan card). Seen in the browser preview:
+hero, Free grid, both Pro cards with their demos, compare table, plan cards
+($23.99 / $49.99). Not seen in the real window: that check was cut short when
+`tauri dev` exited during the rebuild.
+
+### Decision D060
+
+**Title:** The Rewriter calls the spread of tones a bug, not a tuning knob
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("check rewriter prompt and fix it")
+
+**Decision:**
+1. `REWRITER_INSTRUCTION` no longer asks for "formal" English. Tone comes from
+   `CORE_RULES`, user preferences and the per-run instruction only.
+2. The per-run instruction is user data: `one_line_instruction` collapses it to
+   one quoted line, strips `<>` and quotes, drops control characters and caps it
+   at 400 chars. Blank means `DEFAULT_REWRITER_INSTRUCTION`.
+3. A stored row still carrying the old text is migrated by
+   `migrate_rewriter()` at startup; a customised row is left alone.
+
+**Evidence / source:**
+`crates/teletype-core/src/transforms/mod.rs` (`REWRITER_INSTRUCTION`,
+`rewriter_instruction_legacy`, `migrate_rewriter`),
+`crates/teletype-core/src/transforms/prompt.rs` (`one_line_instruction`, 5 new
+tests; 519 `transforms::` tests pass), `crates/teletype-desktop/src/lib.rs`.
+Learning: `.agents/brain/learnings/2026-12-25-rewriter-prompt-tone-conflict.md`.
+Not run: an eval bakeoff of the new text against the old one.
 
 ## 8. Known constraints
 
