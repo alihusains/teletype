@@ -890,6 +890,22 @@ pub fn run() {
                 }
             }
 
+            // Same idea for the Rewriter: an older store still carries the
+            // \"formal\" instruction, which overrode the user's own tone.
+            let stored_rewriter = transforms
+                .get("builtin-rewriter")
+                .map(|t| t.instruction.clone());
+            transforms.migrate_rewriter();
+            let rewriter_migrated = transforms
+                .get("builtin-rewriter")
+                .map(|t| t.instruction.as_str())
+                != stored_rewriter.as_deref();
+            if rewriter_migrated {
+                if let Err(e) = transforms_store.save(&transforms) {
+                    tracing::warn!("could not persist the Rewriter migration: {e}");
+                }
+            }
+
             let profile_store = JsonStore::new(&config_dir, "profile.json");
             let profile = profile_store.load(UserProfile::default());
 

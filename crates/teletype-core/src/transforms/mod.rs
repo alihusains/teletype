@@ -148,7 +148,7 @@ pub fn built_ins() -> Vec<TransformDefinition> {
             id: "builtin-rewriter".into(),
             name: "Rewriter".into(),
             description: "Rewrite text according to a user-defined instruction.".into(),
-            instruction: format!("{CORE_RULES}\n{REWRITER_INSTRUCTION}"),
+            instruction: rewriter_instruction(),
             shortcut: String::new(),
             enabled: true,
             built_in: true,
@@ -273,12 +273,39 @@ Rewrite the provided text so it is professional, concise and natural, and approp
 Output the revised text only. Do not add a preamble, explanations, headings, quotes or commentary, and do not wrap the result in any framing. Do not add new information or omit anything essential.
 "#;
 
+// The Rewriter has one job: apply the user's instruction without changing who
+// the speaker is. An earlier version of this text asked for "formal" English on
+// every run, which fought four other things: the CORE_RULES above it ("keep the
+// speaker's level of formality"), a user instruction such as "make it casual",
+// the app context's tone preferences, and the other transforms, so the same
+// paragraph came out in a different voice depending on which button was used.
+// Tone now comes only from the rules, the preferences and the instruction.
 pub const REWRITER_INSTRUCTION: &str = r#"
+Rewrite the text so it is clear, well structured and easy to read. Fix mistakes and punctuation, and tighten the wording where that helps. Keep the meaning, the facts and every name, number and identifier exactly as they are. Keep the speaker's own voice and level of formality: do not make the text more formal or more casual than it was, unless the instruction below asks for a tone.
+
+Additional instruction from the user (apply it, but the rules above always win):
+{{USER_INSTRUCTION}}
+"#;
+
+/// The full stored Rewriter instruction, exactly as `built_ins()` composes it.
+pub fn rewriter_instruction() -> String {
+    format!("{CORE_RULES}\n{REWRITER_INSTRUCTION}")
+}
+
+/// The Rewriter instruction shipped before the tone fix, exactly as
+/// `built_ins()` composed it then. Kept so a store seeded by an older build can
+/// be told apart from a row the user edited (see
+/// `TransformStore::upgrade_builtin_instruction`).
+pub const REWRITER_INSTRUCTION_V1: &str = r#"
 Rewrite the text into well-structured, formal, simple yet easy-to-understand English that communicates effectively. Fix mistakes, structure the sentences properly, and add punctuation wherever needed. You may also improve the wording to make it better, while preserving its meaning, facts and identifiers.
 
 Additional instruction from the user:
 {{USER_INSTRUCTION}}
 "#;
+
+pub fn rewriter_instruction_legacy() -> String {
+    format!("{CORE_RULES}\n{REWRITER_INSTRUCTION_V1}")
+}
 
 /// The one-line Prompt Engineer instruction shipped before the 10-section
 /// template.
@@ -435,6 +462,18 @@ impl TransformStore {
     /// pre-10-section one-line instruction to the current structured
     /// template, but only for rows that still carry a previously shipped
     /// instruction. A row the user customised is left untouched.
+    /// One-time migration: move the Rewriter off the "always formal" text and
+    /// onto the tone-neutral one. A row the user customised is left untouched.
+    pub fn migrate_rewriter(&mut self) {
+        let current = rewriter_instruction();
+        let legacy = rewriter_instruction_legacy();
+        self.upgrade_builtin_instruction(
+            "builtin-rewriter",
+            &current,
+            std::slice::from_ref(&legacy),
+        );
+    }
+
     pub fn migrate_prompt_engineer(&mut self) {
         let legacy = prompt_engineer_instruction_legacy();
         self.upgrade_builtin_instruction(
@@ -584,6 +623,36 @@ mod tests {
 
         let pe = store.get("builtin-prompt-engineer").unwrap();
         assert_eq!(pe.instruction, PROMPT_ENGINEER_INSTRUCTION);
+    }
+
+    #[test]
+    fn migrate_rewriter_upgrades_stale_row_only() {
+        let mut store = TransformStore::with_built_ins();
+        let mut stale = store.get("builtin-rewriter").unwrap().clone();
+        stale.instruction = rewriter_instruction_legacy();
+        store.update(stale).unwrap();
+
+        store.migrate_rewriter();
+
+        assert_eq!(
+            store.get("builtin-rewriter").unwrap().instruction,
+            rewriter_instruction()
+        );
+    }
+
+    #[test]
+    fn migrate_rewriter_keeps_a_customised_rewriter() {
+        let mut store = TransformStore::with_built_ins();
+        let mut custom = store.get("builtin-rewriter").unwrap().clone();
+        custom.instruction = "Always answer in bullet points.".into();
+        store.update(custom).unwrap();
+
+        store.migrate_rewriter();
+
+        assert_eq!(
+            store.get("builtin-rewriter").unwrap().instruction,
+            "Always answer in bullet points."
+        );
     }
 
     #[test]
