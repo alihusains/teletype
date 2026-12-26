@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.4.0 head=38c9031 updated=2026-12-25 -->
+<!-- brain-freshness: version=v0.4.0 head=b861759 updated=2026-12-26 (paywall secure-context fix, notarized) -->
 
 This file is the durable working memory for this project.
 
@@ -35,6 +35,60 @@ Feature-rich and working on macOS. **Do not describe the product as "at parity
 with Wispr Flow"**: the honest position is measured per-axis, and the platform,
 language, and streaming-preview gaps are real. `usp.md` §3/§4 is the current
 verified competitive sheet.
+
+**Update 2026-12-26 (Paywall deploy + per-app style lock + App Store status):**
+The RevenueCat paywall now ships: `ui/dist` was rebuilt so the installed
+`/Applications/Teletype.app` (Developer ID, team `3477R2P24R`) contains the
+`buy()` / `openManagePortal()` code, and the teletype.app/pro "View plans"
+fallback is hidden when billing is configured. Per-app styles (Polish > Style)
+are now gated by `Feature::StylePerAppRouting`; `useFeatureAccess(enabled)`
+accepts a flag so a hidden Style tab makes no Rust call. All 781 UI tests and
+`tsc` pass. App Store (MAC_OS version 1.0 is `PREPARE_FOR_SUBMISSION`, app
+`6852103025`) remains blocked on three facts, unchanged since D061: (1)
+guideline 3.1.1 forbids RevenueCat Web Billing (Stripe) for in-app purchase,
+so the App Store build needs StoreKit; (2) App Sandbox forbids AX injection
+and `llama-server`; (3) no Mac App Store distribution certificate is in the
+keychain. Owner decision needed before an App Store submission.
+
+**Release 0.4.0 shipped (direct download, owner chose A on 2026-12-26):**
+`target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg` (44,240,892 bytes,
+sha256 `63e3c23f51fe61ae8ea355fe7ea06d9278850591566662e033a72665e1675433`) is
+**notarized and stapled** (submission `89765004-2e59-4741-bbc7-f70367ff6974`,
+`Accepted`); `spctl` reports `source=Notarized Developer ID` for the DMG and the
+app. Notes: `docs/release-notes-v0.4.0.md`.
+
+Two blockers were removed on the way, and both are reusable:
+
+1. **The paywall drew no card fields.** RevenueCat mounted its sheet, then
+   Stripe (live mode) refused to draw the card form because `tauri://localhost`
+   is **not a secure context** in macOS WebKit: measured `isSecureContext`
+   false on the custom scheme, true on `http://localhost`. Fix: both windows
+   now load from `http://localhost:43117`, served by `tauri-plugin-localhost`
+   (registered in `lib.rs`, `LOCAL_UI_PORT`), with `remote.urls` added to
+   `capabilities/default.json`. The port appears in three places and must
+   match: `lib.rs`, `tauri.conf.json` `app.windows[*].url`, and the capability.
+   Cost: browser storage is per origin, so `localStorage` starts empty once
+   (privacy note, two view switches). Rust-side settings are unaffected.
+2. **Notarization failed for two separate reasons.** (a) Tauri does not sign
+   extra executables in `Contents/Resources`; `llama-server` was linker-signed
+   (adhoc), so Apple returned `Invalid`: no Developer ID, no secure timestamp,
+   no hardened runtime. `scripts/sign-macos-app.sh` signs nested binaries first
+   and the bundle last. (b) `notarytool` uploads through whatever the default
+   route is: the `ipsec0` tunnel (~25 KB/s) failed four times with
+   `HTTPClientError.deadlineExceeded`, and on this ISP Wi-Fi cannot reach
+   `appstoreconnect.apple.com` at all (Akamai IP times out) while it *can*
+   reach S3 at ~3 MB/s. The working split is in `scripts/notarize-macos.sh` +
+   `scripts/notary-relay.py`: a local CONNECT proxy that binds only
+   `amazonaws.com`/`cloudfront.net` traffic to `en0` and sends the ASC API call
+   on the default route; `asc notarization submit` is a Go binary and honours
+   `HTTPS_PROXY`, `notarytool` does not. Both scripts ran green on 2026-12-26.
+   Also fixed there: `beforeBuildCommand` now resolves the UI with
+   `git rev-parse --show-toplevel`, because the tauri CLI ran it from the
+   workspace root and `../../ui` pointed outside the repo.
+
+Not verified: a real card purchase end to end, and a click on "Buy" in the
+installed app. The WKWebView probe drew the Stripe frames, which is why the
+cause is known, but no payment was made.
 
 **Update 2026-11-29 (Polish and Settings consolidation, D054):** the working
 tree on top of `v0.3.0` (`c92da8b`, uncommitted) replaces the AI Polish, Style

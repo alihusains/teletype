@@ -4,6 +4,8 @@
 // screen's content. The backend (B2) owns the table and the model limits.
 
 import { LoadFailed, LoadingRow } from "../../components/StateRows";
+import { ProLock } from "../../components/ProLock";
+import { FEATURES, useFeatureAccess } from "../../lib/featureAccess";
 
 import { AppOverrides } from "./style/AppOverrides";
 import { StyleRow } from "./style/StyleRow";
@@ -30,6 +32,11 @@ function noteLines(noStyleNote: string): string[] {
 export function StyleTab({ active }: StyleTabProps) {
   const m = useStyleCategories(active);
   const apps = useAppOverrides(active);
+  // Per-app styles are a Pro feature (D058). While the answer is loading we
+  // keep the section visible so it never flashes a lock at a paying user; a
+  // failed read fails closed, same as every other gate.
+  const gate = useFeatureAccess(active);
+  const perAppAllowed = gate.loading || gate.allowed(FEATURES.stylePerApp);
 
   if (!m.view) {
     return (
@@ -95,7 +102,11 @@ export function StyleTab({ active }: StyleTabProps) {
         onDismiss={(f) => m.dismiss(flagKey(f))}
       />
 
-      <AppOverrides model={apps} excitedAvailable={excitedAvailable} />
+      {perAppAllowed ? (
+        <AppOverrides model={apps} excitedAvailable={excitedAvailable} />
+      ) : (
+        <ProLock feature="style_per_app_routing" />
+      )}
 
       <ul className="tt-style-notes" aria-label="About styles">
         {noteLines(view.noStyleNote).map((line) => (

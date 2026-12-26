@@ -121,3 +121,26 @@ export async function buy(
 export function __resetRevenueCatForTests(): void {
   clientPromise = null;
 }
+
+/**
+ * Open the subscriber's billing portal (change card, cancel, etc.) using
+ * RevenueCat's own management URL, not a teletype.app page. Returns true when
+ * a portal URL was opened. Returns false when billing is off or RevenueCat has
+ * no portal URL, so the caller can fall back to the browser flow.
+ */
+export async function openManagePortal(config: BillingConfig): Promise<boolean> {
+  const purchases = await client(config);
+  if (!purchases) return false;
+  try {
+    const info = await purchases.getCustomerInfo();
+    const url = info?.managementURL;
+    if (url) {
+      const { openExternal } = await import("./dialogs");
+      await openExternal(url);
+      return true;
+    }
+  } catch (err) {
+    console.warn("RevenueCat manage portal read failed:", errorMessage(err));
+  }
+  return false;
+}

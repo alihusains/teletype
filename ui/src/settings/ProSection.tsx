@@ -23,7 +23,7 @@ import {
   type Entitlement,
   type Plan,
 } from "../lib/entitlement";
-import { buy, readStoreTier, type BillingConfig, type StoreTier } from "../lib/revenuecat";
+import { buy, openManagePortal, readStoreTier, type BillingConfig, type StoreTier } from "../lib/revenuecat";
 import { Chip, Row, Section, SecondaryButton } from "./primitives";
 
 type Billing = "yearly" | "monthly";
@@ -202,22 +202,43 @@ export function ProSection() {
         </p>
       </div>
 
-      <Row
-        label="Subscription"
-        hint={
-          pro
-            ? "Change the plan, update the card, or cancel."
-            : "Billing opens in your browser. Nothing is stored in the app."
-        }
-      >
-        <SecondaryButton
-          onClick={() =>
-            startCheckout(pro ? "manage" : "pro").catch((err) => setError(errorMessage(err)))
-          }
+      {/* With billing configured there is no browser link here: the plan
+          cards above are the checkout, and RevenueCat owns the card form. The
+          row below only exists for a build that has no billing key, where the
+          app has nowhere else to send someone. */}
+      {!billingConfig?.configured && (
+        <Row
+          label="Subscription"
+          hint="Billing opens in your browser. Nothing is stored in the app."
         >
-          {pro ? "Manage" : "View plans"}
-        </SecondaryButton>
-      </Row>
+          <SecondaryButton
+            onClick={() =>
+              startCheckout(pro ? "manage" : "pro").catch((err) => setError(errorMessage(err)))
+            }
+          >
+            {pro ? "Manage" : "View plans"}
+          </SecondaryButton>
+        </Row>
+      )}
+      {pro && billingConfig?.configured && (
+        <Row label="Subscription" hint="Change the plan, update the card, or cancel.">
+          <SecondaryButton
+            onClick={async () => {
+              setError(null);
+              try {
+                const opened = await openManagePortal(billingConfig);
+                if (!opened) {
+                  await startCheckout("manage");
+                }
+              } catch (err) {
+                setError(errorMessage(err));
+              }
+            }}
+          >
+            Manage
+          </SecondaryButton>
+        </Row>
+      )}
     </Section>
   );
 }

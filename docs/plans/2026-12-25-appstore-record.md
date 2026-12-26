@@ -83,3 +83,30 @@ asc pricing availability create --app "$APP_ID" --territory "USA,GBR" \
    decision before submission.
 
 Do not submit until both are answered.
+
+## 2026-12-26 — owner chose the direct-download release (A)
+
+The App Store submission is paused. The 0.4.0 direct-download release is built
+and signed:
+
+- `target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg`
+  (43,453,891 bytes, sha256 `e70191ff360243e1a839b18e4946ca72dfa50852b9a16d199e9d8fce43e70746`)
+- Developer ID Application `3477R2P24R`, hardened runtime, secure timestamp.
+- `codesign --verify --deep --strict` passes for the `.app`, also when mounted
+  from the DMG.
+
+Not notarized yet. Three `notarytool submit --wait` runs failed at the S3
+multipart upload with `HTTPClientError.deadlineExceeded`. Cause: this host
+routes through the `ipsec0` VPN tunnel (~30 KB/s up, 60% loss). The same
+upload on `en0` gets ~3 MB/s.
+
+To finish, with the VPN off:
+
+```bash
+xcrun notarytool submit target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg \
+  --key ~/.blitz/asc-agent/AuthKey_BlitzKey.p8 \
+  --key-id AR2QHDY26Y --issuer 0c63f07a-8524-4aa3-a3b4-4150f9755a40 --wait
+xcrun stapler staple target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg
+spctl -a -vvv -t open --context context:primary-signature \
+  target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg
+```

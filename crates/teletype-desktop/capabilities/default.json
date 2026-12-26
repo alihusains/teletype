@@ -3,6 +3,9 @@
   "identifier": "default",
   "description": "Capabilities for the main and pill windows: core IPC, events, and window control.",
   "windows": ["main", "pill"],
+  "remote": {
+    "urls": ["http://localhost:43117"]
+  },
   "permissions": [
     "core:default",
     "core:event:default",

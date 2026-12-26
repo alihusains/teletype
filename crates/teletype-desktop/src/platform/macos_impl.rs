@@ -243,13 +243,80 @@ pub(crate) fn accessibility_trusted() -> bool {
     extern "C" {
         fn teletype_tcc_accessibility_granted() -> i32;
         fn teletype_tcc_db_accessibility_granted() -> i32;
+        fn teletype_accessibility_trusted() -> i32;
     }
-    // SAFETY: both are pure C functions with no shared mutable state.
+    // SAFETY: all are pure C functions with no shared mutable state.
     let functional = unsafe { teletype_tcc_accessibility_granted() } == 1;
+    let tccdb = unsafe { teletype_tcc_db_accessibility_granted() } == 1;
+    // Canonical in-process check (AXIsProcessTrusted).
+    if unsafe { teletype_accessibility_trusted() } == 1 {
+        return true;
+    }
+    // Functional fallback (focused app present + accessibility granted).
     if functional {
         return true;
     }
-    // Fall back to TCC DB check for ad-hoc signed dev builds.
-    // SAFETY: pure C function that reads the TCC database; no shared mutable state.
-    (unsafe { teletype_tcc_db_accessibility_granted() } == 1)
+    // Last resort: TCC database (only readable with Full Disk Access).
+    if tccdb {
+        return true;
+    }
+    // Reliable fallback: a helper launched via LaunchServices (`open`) is its
+    // own responsible process, so its AXIsProcessTrusted() reflects this app's
+    // own grant instead of the launching process's. Cached for 3 seconds to
+    // avoid spamming launches.
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+        std::sync::Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((t, v)) = *guard {
+            if t.elapsed() < std::time::Duration::from_secs(3) {
+                return v;
+            }
+        }
+    }
+    let result = subprocess_accessibility_check();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((std::time::Instant::now(), result));
+    }
+    result
+}
+
+/// Launch a detached helper that evaluates AXIsProcessTrusted() as its own
+/// responsible process and writes the result to a temp file.
+fn subprocess_accessibility_check() -> bool {
+    use std::process::Command;
+    // Use a path inside the app's (possibly sandboxed) home so the file is
+    // writable under the Mac App Store sandbox; /tmp is not.
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let out_path = format!("{}/teletype_axprobe.txt", home);
+    let _ = std::fs::remove_file(&out_path);
+    // Launch via `open` so the helper is its own responsible process (not a
+    // child of this app/terminal, which would inherit the parent's grant).
+    // Use the bundle id + `-n` (force a new instance) form: the plain path
+    // form activates the already-running instance and never delivers --args,
+    // which left the probe file unwritten and the check timing out.
+    let out_arg = out_path.clone();
+    let status = Command::new("open")
+        .arg("-n")
+        .arg("-g")
+        .arg("-j")
+        .arg("-b")
+        .arg("com.teletype.app")
+        .arg("--args")
+        .arg("--accessibility-trusted")
+        .arg("--out")
+        .arg(out_arg.as_str())
+        .status();
+    if status.is_err() {
+        return false;
+    }
+    // Poll for the result file (up to ~2s).
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(s) = std::fs::read_to_string(&out_path) {
+            let _ = std::fs::remove_file(&out_path);
+            return s.trim() == "1";
+        }
+    }
+    let _ = std::fs::remove_file(&out_path);
+    false
 }

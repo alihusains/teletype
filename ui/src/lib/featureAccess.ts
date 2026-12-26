@@ -33,7 +33,11 @@ export const FEATURES = {
   cloudPolish: "cloud_polish",
 } as const;
 
-export function useFeatureAccess(): {
+export function useFeatureAccess(
+  /** When false, the read is deferred. A hidden tab must not call Rust (the
+   *  Style tab's "reads nothing while inactive" contract depends on this). */
+  enabled = true,
+): {
   access: FeatureAccess;
   /** True only when Rust says this feature is on. */
   allowed: (feature: string) => boolean;
@@ -48,6 +52,7 @@ export function useFeatureAccess(): {
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     setLoading(true);
     invoke<FeatureAccess>("get_feature_access")
@@ -64,7 +69,7 @@ export function useFeatureAccess(): {
     return () => {
       alive = false;
     };
-  }, [nonce]);
+  }, [nonce, enabled]);
 
   const allowed = useCallback((feature: string) => access.allowed?.[feature] === true, [access]);
 

@@ -758,6 +758,11 @@ pub fn run() {
     // Skipped in `--e2e` mode on purpose: the harness runs headless copies
     // next to a developer's open app, and it must always get its own process
     // (being swallowed by the running app would hang the run instead).
+    // One number, three places: here, `app.windows[*].url` in tauri.conf.json,
+    // and `remote.urls` in capabilities/default.json. A change in only one of
+    // them leaves the window blank or the IPC denied.
+    const LOCAL_UI_PORT: u16 = 43117;
+
     let mut builder = tauri::Builder::default();
     if !std::env::args().any(|a| a == "--e2e") {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -777,6 +782,14 @@ pub fn run() {
         }));
     }
     builder
+        // The two windows load from http://localhost:<port> instead of the
+        // default `tauri://localhost`. On macOS WKWebView does not treat the
+        // custom scheme as a secure context, and Stripe (live mode) refuses to
+        // draw the card form outside one: the RevenueCat paywall mounted but
+        // no payment fields appeared. `localhost` is a secure context, so the
+        // checkout works. The port is fixed in tauri.conf.json (`app.windows`)
+        // and in capabilities/default.json (`remote.urls`).
+        .plugin(tauri_plugin_localhost::Builder::new(LOCAL_UI_PORT).build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1115,6 +1128,24 @@ pub fn run() {
             // no restart is needed. Skipped in `--e2e` (no real hotkey).
             if !e2e_mode {
                 permission_watch::spawn(app.handle().clone());
+            }
+
+            // Auto-request microphone permission on first launch so the system
+            // prompt appears while the app is foreground and the app gets
+            // registered in System Settings > Privacy & Security > Microphone.
+            // (Without this, the app never shows up in that list and the user
+            // cannot grant it.) Skipped in `--e2e`.
+            if !e2e_mode {
+                // Request microphone permission on the main thread during setup
+                // so the system prompt appears while the app is foreground.
+                let state = app.state::<AppState>();
+                use teletype_core::platform::{PermissionKind, PermissionState};
+                let granted = state.platform.permissions().iter().any(|p| {
+                    p.kind == PermissionKind::Microphone && p.state == PermissionState::Granted
+                });
+                if !granted {
+                    state.platform.request_permission(PermissionKind::Microphone);
+                }
             }
 
             // Proves the main thread keeps reaching its event loop and logs a

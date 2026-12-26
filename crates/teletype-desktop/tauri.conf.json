@@ -4,9 +4,9 @@
   "version": "0.4.0",
   "identifier": "com.teletype.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run build",
     "frontendDist": "../../ui/dist"
   },
   "app": {
@@ -15,7 +15,7 @@
       {
         "label": "main",
         "title": "Teletype",
-        "url": "index.html",
+        "url": "http://localhost:43117/index.html",
         "width": 1100,
         "height": 720,
         "minWidth": 900,
@@ -24,7 +24,7 @@
       {
         "label": "pill",
         "title": "Teletype Recorder",
-        "url": "pill.html",
+        "url": "http://localhost:43117/pill.html",
         "width": 520,
         "height": 84,
         "visible": false,
@@ -71,7 +71,8 @@
       }
     },
     "macOS": {
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "signingIdentity": "Developer ID Application: Hasan Abbas Sorathiya (3477R2P24R)"
     }
   },
   "plugins": {
