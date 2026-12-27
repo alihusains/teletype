@@ -46,6 +46,13 @@ const STATE_LINE: Record<string, (e: Entitlement) => string> = {
     "We could not check your subscription, because this device's clock looks wrong. Free features work.",
 };
 
+/** Wait for the next paint, so a style change is on screen before we read it. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
 export function ProSection() {
   const { entitlement, plans, refresh } = useEntitlement();
   const [billing, setBilling] = useState<Billing>("yearly");
@@ -100,6 +107,10 @@ export function ProSection() {
     setError(null);
     try {
       if (billingConfig?.configured) {
+        // Let the empty checkout box become visible and get its size before
+        // RevenueCat draws into it: it measures the element on mount.
+        await nextFrame();
+        checkoutRef.current?.scrollIntoView({ block: "nearest" });
         const next = await buy(
           plan.id,
           billing,
@@ -184,8 +195,15 @@ export function ProSection() {
         <div
           ref={checkoutRef}
           data-pro-checkout
-          hidden={busy === null}
-          style={{ marginTop: busy ? 12 : 0 }}
+          style={{
+            marginTop: busy ? 12 : 0,
+            // RevenueCat's checkout is a full-card layout with height: 100%.
+            // With no height the card collapses to 0 px and nothing appears.
+            height: busy ? "min(620px, 70vh)" : 0,
+            border: busy ? "1px solid var(--border)" : "none",
+            borderRadius: busy ? "var(--radius-sm)" : 0,
+            overflow: "hidden",
+          }}
         />
 
         <p

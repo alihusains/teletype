@@ -1446,6 +1446,20 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             sigterm::install(app.handle().clone());
 
+            // Debug-only: TELETYPE_DEVTOOLS=1 opens the Web Inspector for the
+            // main window at launch, so a webview-side failure can be read
+            // instead of guessed at. Not compiled into release builds.
+            #[cfg(debug_assertions)]
+            if std::env::var("TELETYPE_DEVTOOLS").is_ok() {
+                if let Some(win) = app.get_webview_window("main") {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        let _ = win.eval("void 0");
+                        win.open_devtools();
+                    });
+                }
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
