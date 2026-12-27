@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.4.0 head=acf9e36 updated=2026-12-26 (paywall secure-context fix, notarized) -->
+<!-- brain-freshness: version=v0.4.0 head=4af3db5 updated=2026-12-27 (remote-origin IPC permission, checkout height) -->
 
 This file is the durable working memory for this project.
 
