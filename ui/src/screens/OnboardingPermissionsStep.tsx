@@ -28,7 +28,7 @@ export default function OnboardingPermissionsStep({
   onBack?: () => void;
   onContinue: () => void;
 }) {
-  const { permissions, refresh } = usePermissions();
+  const { permissions, error, refresh } = usePermissions();
   const list = permissions ?? [];
   const missing = missingPermissions(list);
   const allGranted = list.length > 0 && missing.length === 0;
@@ -94,7 +94,18 @@ export default function OnboardingPermissionsStep({
           );
         })}
         {list.length === 0 && (
-          <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>Loading permissions…</div>
+          <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>
+            {error ? (
+              <>
+                <div role="alert" style={{ color: "var(--danger, #b42318)", marginBottom: 6 }}>
+                  Could not read the permission state. {error}
+                </div>
+                <button onClick={refresh}>Try again</button>
+              </>
+            ) : (
+              "Loading permissions…"
+            )}
+          </div>
         )}
       </div>
       {!allGranted && list.length > 0 && (

@@ -62,6 +62,10 @@ export function ProSection() {
   // always has: the cached grant decides, and nothing here loads the SDK.
   const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
   const [storeTier, setStoreTier] = useState<StoreTier | null>(null);
+  // Until Rust says whether billing is set up, the plan buttons are dead: a
+  // click in that first moment used to fall through to the browser checkout,
+  // which is not where the user is paying.
+  const billingReady = billingConfig !== null;
   // RevenueCat draws its checkout form into this element, so the purchase
   // happens inside the app instead of a browser tab.
   const checkoutRef = useRef<HTMLDivElement | null>(null);
@@ -73,8 +77,11 @@ export function ProSection() {
         if (alive) setBillingConfig(config);
       })
       .catch(() => {
-        // Billing setup unknown: behave as off, never block the screen.
-        if (alive) setBillingConfig(null);
+        // Billing setup unknown: behave as off, never block the screen. A
+        // sentinel (not null) means "we know it is off", so the plan buttons
+        // stay usable and fall back to the browser checkout; null means "still
+        // loading", which keeps them disabled for that one moment.
+        if (alive) setBillingConfig({ configured: false, webApiKey: "", appUserId: "", entitlementId: "", cloudEntitlementId: "" });
       });
     return () => {
       alive = false;
@@ -102,34 +109,75 @@ export function ProSection() {
       ? "Pro is active."
       : cachedLine;
 
+  // The plan whose checkout is open, and a counter that invalidates a late
+  // answer after the user closes the panel: the SDK promise can settle after
+  // a cancel, and it must not reopen or overwrite anything.
+  const [activePlan, setActivePlan] = useState<Plan | null>(null);
+  const attempt = useRef(0);
+  const [formReady, setFormReady] = useState(false);
+  const [waitedMs, setWaitedMs] = useState(0);
+
   async function choosePlan(plan: Plan) {
-    setBusy(plan.id);
     setError(null);
-    try {
-      if (billingConfig?.configured) {
-        // Let the empty checkout box become visible and get its size before
-        // RevenueCat draws into it: it measures the element on mount.
-        await nextFrame();
-        checkoutRef.current?.scrollIntoView({ block: "nearest" });
-        const next = await buy(
-          plan.id,
-          billing,
-          billingConfig,
-          checkoutRef.current ?? undefined,
-        );
-        // A cancel leaves everything as it was; a purchase re-reads the store.
-        if (next) setStoreTier(next);
-        refresh();
-      } else {
+    if (!billingConfig?.configured) {
+      setBusy(plan.id);
+      try {
         await startCheckout(plan.id);
         refresh();
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setBusy(null);
       }
+      return;
+    }
+    const mine = ++attempt.current;
+    setActivePlan(plan);
+    setBusy(plan.id);
+    setFormReady(false);
+    setWaitedMs(0);
+    try {
+      // Let the panel and its empty card box have a real size before the SDK
+      // measures the element and draws into it.
+      await nextFrame();
+      const next = await buy(plan.id, billing, billingConfig, checkoutRef.current ?? undefined);
+      if (mine !== attempt.current) return;
+      if (next) setStoreTier(next);
+      refresh();
     } catch (err) {
+      if (mine !== attempt.current) return;
       setError(errorMessage(err));
     } finally {
-      setBusy(null);
+      if (mine === attempt.current) {
+        setBusy(null);
+        setActivePlan(null);
+      }
     }
   }
+
+  /** Close the checkout without paying, and ignore any answer still in flight. */
+  function closeCheckout() {
+    attempt.current += 1;
+    if (checkoutRef.current) checkoutRef.current.innerHTML = "";
+    setBusy(null);
+    setActivePlan(null);
+    setFormReady(false);
+  }
+
+  // Watch what the SDK does inside the card box: first pixels, and how long we
+  // have been waiting. A form that never arrives becomes a message, a retry
+  // and a close, instead of a button stuck on "Opening…" forever.
+  useEffect(() => {
+    if (busy === null) return;
+    const started = Date.now();
+    const id = setInterval(() => {
+      setWaitedMs(Date.now() - started);
+      if ((checkoutRef.current?.children.length ?? 0) > 0) setFormReady(true);
+    }, 400);
+    return () => clearInterval(id);
+  }, [busy]);
+
+  const stalled = busy !== null && !formReady && waitedMs > 25000;
 
   return (
     <Section title="Teletype Pro" hint="What Pro adds, and what stays free forever.">
@@ -184,27 +232,184 @@ export function ProSection() {
               plan={plan}
               billing={billing}
               busy={busy === plan.id}
+              disabled={!billingReady}
               current={pro && tier === plan.id}
               onBuy={() => choosePlan(plan)}
             />
           ))}
         </div>
 
-        {/* RevenueCat mounts its checkout form here, inside the app. Empty and
-            collapsed until a purchase starts, so it never shifts the page. */}
+        {/* The checkout is a panel over the page, not a box below the fold:
+            paying is the one thing the user came here to do. The backdrop and
+            panel stay mounted and are only faded and inert while nothing is
+            open, because the SDK measures the box as it draws into it. */}
         <div
-          ref={checkoutRef}
-          data-pro-checkout
+          aria-hidden={busy === null}
+          onClick={closeCheckout}
           style={{
-            marginTop: busy ? 12 : 0,
-            // RevenueCat's checkout is a full-card layout with height: 100%.
-            // With no height the card collapses to 0 px and nothing appears.
-            height: busy ? "min(620px, 70vh)" : 0,
-            border: busy ? "1px solid var(--border)" : "none",
-            borderRadius: busy ? "var(--radius-sm)" : 0,
-            overflow: "hidden",
+            position: "fixed",
+            inset: 0,
+            zIndex: 900,
+            background: "rgba(18, 18, 24, 0.42)",
+            backdropFilter: "blur(3px)",
+            opacity: busy === null ? 0 : 1,
+            pointerEvents: busy === null ? "none" : "auto",
+            transition: "opacity 160ms ease",
           }}
         />
+        <div
+          role="dialog"
+          aria-modal={busy !== null}
+          aria-label="Checkout"
+          style={{
+            position: "fixed",
+            left: "50%",
+            top: "50%",
+            transform: `translate(-50%, ${busy === null ? "-46%" : "-50%"})`,
+            width: "min(660px, calc(100vw - 40px))",
+            maxHeight: "min(88vh, 820px)",
+            overflowY: "auto",
+            zIndex: 901,
+            background: "var(--surface)",
+            border: "1px solid var(--border-subtle)",
+            borderRadius: 18,
+            boxShadow: "0 30px 80px rgba(16, 16, 24, 0.30)",
+            opacity: busy === null ? 0 : 1,
+            pointerEvents: busy === null ? "none" : "auto",
+            transition: "opacity 160ms ease, transform 200ms ease",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 12,
+              padding: "14px 16px",
+              borderBottom: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)" }}>
+                Teletype Pro
+              </div>
+              <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--text)" }}>
+                {activePlan
+                  ? `${activePlan.name.replace(/^Teletype\s+/, "")}, ${
+                      billing === "yearly" ? "billed yearly" : "billed monthly"
+                    }`
+                  : ""}
+              </div>
+            </div>
+            {activePlan ? (
+              <span
+                style={{
+                  fontFamily: "var(--font-display)",
+                  fontSize: "var(--text-md)",
+                  fontWeight: 600,
+                  color: "var(--text)",
+                }}
+              >
+                {formatCents(billing === "yearly" ? activePlan.yearlyCents : activePlan.monthlyCents)}
+                <span style={{ fontSize: "var(--text-xs)", color: "var(--text-tertiary)", fontWeight: 400 }}>
+                  {billing === "yearly" ? " / year" : " / month"}
+                </span>
+              </span>
+            ) : null}
+            <button
+              type="button"
+              aria-label="Close checkout"
+              onClick={closeCheckout}
+              style={{
+                width: 28,
+                height: 28,
+                display: "grid",
+                placeItems: "center",
+                fontSize: 16,
+                lineHeight: 1,
+                color: "var(--text-secondary)",
+                background: "var(--surface-2)",
+                border: "1px solid var(--border-subtle)",
+                borderRadius: "50%",
+                cursor: "pointer",
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          {stalled ? (
+            <div role="alert" style={{ padding: "22px 18px 8px", textAlign: "center" }}>
+              <div style={{ fontSize: "var(--text-sm)", fontWeight: 600, color: "var(--text)", marginBottom: 6 }}>
+                The payment form did not load.
+              </div>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 14 }}>
+                Check your connection, then try again. Nothing was charged.
+              </div>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => activePlan && choosePlan(activePlan)}
+                >
+                  Try again
+                </button>
+                <button type="button" onClick={closeCheckout}>
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : !formReady ? (
+            <div aria-live="polite" style={{ padding: "18px 18px 0" }}>
+              <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 12 }}>
+                Opening a secure checkout…
+              </div>
+              {[64, 44, 44].map((h, i) => (
+                <div
+                  key={i}
+                  style={{
+                    height: h,
+                    marginBottom: 10,
+                    borderRadius: "var(--radius-sm)",
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {/* RevenueCat draws the card form here. It is a full-height layout
+              (height: 100%), so the box needs a real height while it is open;
+              with none, the form collapses to 0 px and nothing appears. */}
+          <div
+            ref={checkoutRef}
+            data-pro-checkout
+            style={{
+              height: busy === null || stalled ? 0 : "min(560px, 62vh)",
+              overflow: "hidden",
+            }}
+          />
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "12px 16px",
+              borderTop: "1px solid var(--border-subtle)",
+              background: "var(--surface-2)",
+              borderBottomLeftRadius: 18,
+              borderBottomRightRadius: 18,
+            }}
+          >
+            <span style={{ flex: 1, fontSize: "var(--text-xs)", color: "var(--text-tertiary)" }}>
+              Payments are handled by Stripe. Teletype never sees your card. Cancel any time.
+            </span>
+            <button type="button" onClick={closeCheckout} style={{ fontSize: "var(--text-xs)" }}>
+              Not now
+            </button>
+          </div>
+        </div>
 
         <p
           style={{
@@ -311,12 +516,15 @@ function PlanCard({
   plan,
   billing,
   busy,
+  disabled,
   current,
   onBuy,
 }: {
   plan: Plan;
   billing: Billing;
   busy: boolean;
+  /** Billing setup is not known yet: the card cannot start a purchase. */
+  disabled: boolean;
   current: boolean;
   onBuy: () => void;
 }) {
@@ -398,6 +606,7 @@ function PlanCard({
       <div style={{ marginTop: "auto", paddingTop: 4 }}>
         <PrimaryAction
           busy={busy}
+          disabled={disabled}
           current={current}
           primary={plan.recommended}
           onClick={onBuy}
@@ -411,12 +620,14 @@ function PlanCard({
 function PrimaryAction({
   plan,
   busy,
+  disabled,
   current,
   primary,
   onClick,
 }: {
   plan: Plan;
   busy: boolean;
+  disabled: boolean;
   current: boolean;
   /** Only the recommended plan gets a filled button: two filled buttons
    *  compete, and the eye cannot tell which one is the suggested path. */
@@ -454,7 +665,7 @@ function PrimaryAction({
     <button
       type="button"
       onClick={onClick}
-      disabled={busy}
+      disabled={busy || disabled}
       style={{
         width: "100%",
         padding: "8px 14px",
@@ -464,8 +675,8 @@ function PrimaryAction({
         background: primary ? "var(--action)" : "transparent",
         border: primary ? "1px solid transparent" : "1px solid var(--border-strong)",
         borderRadius: "var(--radius-pill)",
-        cursor: busy ? "default" : "pointer",
-        opacity: busy ? 0.7 : 1,
+        cursor: busy || disabled ? "default" : "pointer",
+        opacity: busy || disabled ? 0.7 : 1,
       }}
     >
       {label}

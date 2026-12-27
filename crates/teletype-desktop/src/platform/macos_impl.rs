@@ -26,10 +26,9 @@ impl Platform for MacosPlatform {
         let mic = std::panic::catch_unwind(microphone_status).unwrap_or(PermissionState::Denied);
         // accessibility_trusted does a CGEvent tap round-trip; on a busy
         // first launch it can stall, which used to hang get_permissions and
-        // leave the onboarding screen blank. Run it off the main thread.
-        let accessibility = std::thread::spawn(accessibility_trusted)
-            .join()
-            .unwrap_or(false);
+        // leave the onboarding screen blank. Run it off the main thread and
+        // give it a hard time limit, so the command always answers.
+        let accessibility = accessibility_trusted_bounded();
         vec![
             Permission {
                 kind: PermissionKind::Microphone,
@@ -279,6 +278,37 @@ pub(crate) fn accessibility_trusted() -> bool {
     }
     result
 }
+
+/// Runs [`accessibility_trusted`] with a time limit.
+///
+/// The AX round trip and the `open`-launched probe can both stall (a busy
+/// first launch, the system still settling a fresh grant, or a TCC prompt on
+/// screen). A bare `join()` then waits forever and `get_permissions` never
+/// answers, which traps the permission step on "Loading permissions…".
+/// A timeout reports "not granted" instead: the UI then shows the Grant and
+/// Open System Settings buttons, which is the correct next action anyway, and
+/// the next poll re-reads the real state.
+fn accessibility_trusted_bounded() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(accessibility_trusted());
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(AX_CHECK_TIMEOUT_MS)) {
+        Ok(granted) => granted,
+        Err(_) => {
+            tracing::warn!(
+                timeout_ms = AX_CHECK_TIMEOUT_MS,
+                "accessibility check did not finish; reporting not granted"
+            );
+            false
+        }
+    }
+}
+
+/// Upper bound for one accessibility check, in milliseconds. Generous enough
+/// for the `open`-launched probe (which polls for ~2 s) but short enough that
+/// the UI never looks frozen.
+const AX_CHECK_TIMEOUT_MS: u64 = 4000;
 
 /// Launch a detached helper that evaluates AXIsProcessTrusted() as its own
 /// responsible process and writes the result to a temp file.

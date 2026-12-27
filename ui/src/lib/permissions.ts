@@ -43,13 +43,49 @@ export function shouldShowPermissionRepair(
  * something is missing and whenever the window regains focus (the user is
  * coming back from System Settings), so it never depends on a restart.
  */
-export function usePermissions(): { permissions: Permission[] | null; refresh: () => void } {
+/** How long one permission read may take before the UI says so instead of
+ * waiting forever. The backend caps its own work; this is the outer guard. */
+export const PERMISSION_READ_TIMEOUT_MS = 8000;
+
+/** Rejects when `promise` takes longer than `ms`, so a lost IPC reply cannot
+ * leave the permission step on "Loading permissions…" for good. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(
+      () => reject(new Error("The app did not answer in time.")),
+      ms,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(id);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(id);
+        reject(error);
+      },
+    );
+  });
+}
+
+export function usePermissions(): {
+  permissions: Permission[] | null;
+  error: string | null;
+  refresh: () => void;
+} {
   const [permissions, setPermissions] = useState<Permission[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
-    invoke<Permission[]>("get_permissions")
-      .then(setPermissions)
-      .catch((e) => console.error("get_permissions failed:", e));
+    withTimeout(invoke<Permission[]>("get_permissions"), PERMISSION_READ_TIMEOUT_MS)
+      .then((next) => {
+        setError(null);
+        setPermissions(next);
+      })
+      .catch((e) => {
+        console.error("get_permissions failed:", e);
+        setError(String(e instanceof Error ? e.message : e));
+      });
   }, []);
 
   useEffect(() => {
@@ -60,7 +96,10 @@ export function usePermissions(): { permissions: Permission[] | null; refresh: (
     if (Array.isArray(payload)) setPermissions(payload);
   });
 
-  const stillMissing = permissions === null || needsPermissionStep(permissions) || permissions.length === 0;
+  // Poll only once a first answer arrived: while the read is still pending, a
+  // second one every second would pile up behind a slow accessibility check.
+  const stillMissing =
+    permissions !== null && (needsPermissionStep(permissions) || permissions.length === 0);
   useEffect(() => {
     if (!stillMissing) return;
     const id = setInterval(refresh, PERMISSION_POLL_MS);
@@ -72,7 +111,7 @@ export function usePermissions(): { permissions: Permission[] | null; refresh: (
     return () => window.removeEventListener("focus", refresh);
   }, [refresh]);
 
-  return { permissions, refresh };
+  return { permissions, error, refresh };
 }
 
 /** Observable liveness of the dictation hotkey, matching the backend's
