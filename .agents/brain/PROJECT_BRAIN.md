@@ -1,6 +1,6 @@
 # Project Brain
 
-<!-- brain-freshness: version=v0.3.0 head=efa9834 updated=2026-11-29 -->
+<!-- brain-freshness: version=v0.4.0 head=0deb3bc updated=2026-12-28 (premium paywall modal, bounded permission check) -->
 
 This file is the durable working memory for this project.
 
@@ -20,11 +20,91 @@ Local-first cross-platform voice dictation app: hold a hotkey, speak, get text
 transcribed on-device and typed into the focused app, with deterministic cleanup,
 AutoText snippets, text transforms, and optional local/remote LLM polish.
 
+**Open proposal (2026-12-25, no code written):** a commercial-expansion package
+asks to sign/notarize macOS, verify Windows on real hardware, and add a paid
+Pro tier via RevenueCat. It **conflicts with D001** ("open source forever,
+never commercial") and is unapproved. Source: `docs/plans/2026-12-25-*.md` and
+`ROADMAP.md` §17. Verified while writing it: macOS signing wiring already
+exists (`crates/teletype-desktop/Entitlements.plist`, the Apple preflight and
+notarize step in `release.yml`), the Windows installer is already NSIS `.exe`,
+and OCR is the only Windows context piece with no code at all. Do not describe
+Teletype as commercial until the owner changes D001.
+
 **Current status:**
 Feature-rich and working on macOS. **Do not describe the product as "at parity
 with Wispr Flow"**: the honest position is measured per-axis, and the platform,
 language, and streaming-preview gaps are real. `usp.md` §3/§4 is the current
 verified competitive sheet.
+
+**Update 2026-12-26 (Paywall deploy + per-app style lock + App Store status):**
+The RevenueCat paywall now ships: `ui/dist` was rebuilt so the installed
+`/Applications/Teletype.app` (Developer ID, team `3477R2P24R`) contains the
+`buy()` / `openManagePortal()` code, and the teletype.app/pro "View plans"
+fallback is hidden when billing is configured. Per-app styles (Polish > Style)
+are now gated by `Feature::StylePerAppRouting`; `useFeatureAccess(enabled)`
+accepts a flag so a hidden Style tab makes no Rust call. All 781 UI tests and
+`tsc` pass. App Store (MAC_OS version 1.0 is `PREPARE_FOR_SUBMISSION`, app
+`6852103025`) remains blocked on three facts, unchanged since D061: (1)
+guideline 3.1.1 forbids RevenueCat Web Billing (Stripe) for in-app purchase,
+so the App Store build needs StoreKit; (2) App Sandbox forbids AX injection
+and `llama-server`; (3) no Mac App Store distribution certificate is in the
+keychain. Owner decision needed before an App Store submission.
+
+**Release 0.4.0 shipped (direct download, owner chose A on 2026-12-26):**
+`target/release/bundle/dmg/Teletype_0.4.0_aarch64.dmg` (44,240,892 bytes,
+sha256 `63e3c23f51fe61ae8ea355fe7ea06d9278850591566662e033a72665e1675433`) is
+**notarized and stapled** (submission `89765004-2e59-4741-bbc7-f70367ff6974`,
+`Accepted`); `spctl` reports `source=Notarized Developer ID` for the DMG and the
+app. Notes: `docs/release-notes-v0.4.0.md`.
+
+Two blockers were removed on the way, and both are reusable:
+
+1. **The paywall drew no card fields.** RevenueCat mounted its sheet, then
+   Stripe (live mode) refused to draw the card form because `tauri://localhost`
+   is **not a secure context** in macOS WebKit: measured `isSecureContext`
+   false on the custom scheme, true on `http://localhost`. Fix: both windows
+   now load from `http://localhost:43117`, served by `tauri-plugin-localhost`
+   (registered in `lib.rs`, `LOCAL_UI_PORT`), with `remote.urls` added to
+   `capabilities/default.json`. The port appears in three places and must
+   match: `lib.rs`, `tauri.conf.json` `app.windows[*].url`, and the capability.
+   Cost: browser storage is per origin, so `localStorage` starts empty once
+   (privacy note, two view switches). Rust-side settings are unaffected.
+2. **Notarization failed for two separate reasons.** (a) Tauri does not sign
+   extra executables in `Contents/Resources`; `llama-server` was linker-signed
+   (adhoc), so Apple returned `Invalid`: no Developer ID, no secure timestamp,
+   no hardened runtime. `scripts/sign-macos-app.sh` signs nested binaries first
+   and the bundle last. (b) `notarytool` uploads through whatever the default
+   route is: the `ipsec0` tunnel (~25 KB/s) failed four times with
+   `HTTPClientError.deadlineExceeded`, and on this ISP Wi-Fi cannot reach
+   `appstoreconnect.apple.com` at all (Akamai IP times out) while it *can*
+   reach S3 at ~3 MB/s. The working split is in `scripts/notarize-macos.sh` +
+   `scripts/notary-relay.py`: a local CONNECT proxy that binds only
+   `amazonaws.com`/`cloudfront.net` traffic to `en0` and sends the ASC API call
+   on the default route; `asc notarization submit` is a Go binary and honours
+   `HTTPS_PROXY`, `notarytool` does not. Both scripts ran green on 2026-12-26.
+   Also fixed there: `beforeBuildCommand` now resolves the UI with
+   `git rev-parse --show-toplevel`, because the tauri CLI ran it from the
+   workspace root and `../../ui` pointed outside the repo.
+3. **Serving the UI from `http://localhost` broke every command** (found
+   2026-12-27: onboarding sat on "Loading permissions…"). Tauri treats an
+   `http://` page as a *remote* origin and, by its own source comment, "remote
+   content can never reach custom commands unless an explicit `remote`
+   capability has been configured for them". The capability alone is not
+   enough: the app needs an ACL manifest. Fix: `permissions/teletype-ipc.toml`
+   (generated by `scripts/gen-app-permissions.py` from `generate_handler![...]`
+   in `lib.rs`, 167 commands) plus `"teletype-ipc"` in
+   `capabilities/default.json`. Re-run the generator after adding a command;
+   the failure mode is silent (the UI swallows the rejected invoke).
+4. **The checkout mounted but stayed invisible** (2026-12-27). RevenueCat's
+   card layout is `height: 100%` of the element we hand it, and the element had
+   `height: 0` while still `hidden`, so 30 KB of markup rendered into a 0 px
+   box while the button said "Opening…". Fix: `ProSection.tsx` gives the mount
+   `height: min(620px, 70vh)` while a purchase runs, waits two frames and
+   scrolls it into view before calling `buy()`. Verified in a bare WKWebView at
+   620 px: the form draws ("Subscribe to Teletype Pro Yearly", "Pay now").
+
+Not verified: a real card purchase end to end. The checkout form is confirmed to
+render in the app and in a bare WKWebView probe, but no payment was made.
 
 **Update 2026-11-29 (Polish and Settings consolidation, D054):** the working
 tree on top of `v0.3.0` (`c92da8b`, uncommitted) replaces the AI Polish, Style
@@ -589,7 +669,8 @@ no recommendation may change until it is recorded.
 
 | Area | What it contains | Important files |
 |---|---|---|
-| `crates/` | Rust workspace (5 members) | `Cargo.toml` |
+| `crates/` | Rust workspace (13 members) | `Cargo.toml` |
+| `crates/teletype-mcp/` | Local read-only MCP server (stdio, five read tools, no audio) | `lib.rs` (JSON-RPC + dispatch), `data.rs` (read-only reads), `tools.rs` (schemas), `docs/mcp-server.md` |
 | `crates/teletype-core/` | Pure business logic | `pipeline.rs`, `state.rs`, `llm.rs`, `transforms/`, `autotext/`, `personalization/`, `context/` |
 | `crates/teletype-inference/` | LLM providers + catalog | `server.rs`, `openai_compat.rs`, `catalog.rs`, `llama.rs` (stub) |
 | `crates/teletype-desktop/` | Tauri app shell | `lib.rs`, `commands.rs`, `dictation.rs` + `dictation/` (controller, session, tests, stages), `overlay.rs`, `secrets.rs`, `fn_tap.m` |
@@ -758,7 +839,11 @@ Only record durable decisions here.
 
 **Date:** 2026-09-22
 
-**Status:** accepted
+**Status:** accepted, amended 2026-12-25
+
+**Update (2026-12-25):** the "never commercial" clause is superseded by **D055**
+(the owner approved signed distribution and a paid Pro tier). The MIT licence
+clause and the "never re-host or bundle publisher weights" clause still stand.
 
 **Decision:**
 Teletype remains open source and non-commercial. Publisher weights (when a
@@ -3012,6 +3097,8 @@ typed/set-value fallback. Full `cargo test -p teletype-core` and
    Polish Advanced and Settings Advanced show "N hidden settings differ from
    the defaults" with a reset. The on-disk format is unchanged
    (`tests/migration.rs`, `settings-v0.3.0-all-keys.json`).
+- **D061** (App Store record, owner-requested), **D062** (local MCP server
+  scope), 2026-12-25.
 6. Flow parity is measured, not claimed. Product copy must not say "Flow
    parity" until `evals/flow-parity/` and a recorded side-by-side run exist.
 
@@ -3036,12 +3123,393 @@ reader anyway).
 `cargo test -p teletype-desktop --lib settings_registry` (8 passed). Still open: Windows
 UI parity, model-quality evals G8/G9, a real Flow comparison.
 
+### Decision D055
+
+**Title:** Signed distribution plus a paid Pro tier; the app stays MIT
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("proceed ahead autonomously" in
+answer to the plan); amended by D056 on 2026-12-25 (subscription, not a licence
+key). Phases A and B are verified; the entitlement crate and the paywall exist.
+
+**Decision:**
+1. D001's "never commercial" clause no longer applies. Teletype may sell a
+   **Pro** tier. The licence stays **MIT**, and publisher model weights are
+   still never re-hosted or bundled.
+2. Pro is an **account subscription** plus services, not a source
+   restriction: signed installers, updates, premium local polish models,
+   per-app style routing and learning, Command Mode, batch file transcription,
+   priority support, and an optional metered cloud polish (text only, never
+   audio). See D056 for the prices; the licence-key idea is dropped.
+3. Core dictation, deterministic cleanup, dictionary, AutoText, history and
+   insights stay free forever. No word meter.
+4. The free tier makes **zero** network calls and needs no account. A paid
+   account makes one entitlement call (session token, build number), documented
+   in the README before release.
+5. RevenueCat is the entitlement record; RevenueCat Web Billing (Stripe) is
+   the checkout, run in the app's own webview with the **public** web key. No
+   Teletype server sits in front of it (D057, 2026-12-25).
+6. Windows keeps the NSIS `.exe`; no MSI. macOS uses Developer ID plus
+   notarization, not the Mac App Store (the sandbox forbids AX injection and
+   the `llama-server` subprocess).
+
+**Context:**
+The owner asked for a two-phase expansion (signed distribution, then a business
+model with RevenueCat) and approved the plan on 2026-12-25. D001 conflicted and
+was surfaced before any code was written.
+
+**Alternatives considered:**
+Relicense to FSL/BUSL (rejected: kills the auditability claim). Charge for
+dictation with word limits (rejected: every rival gives local dictation away).
+Skip RevenueCat and sell with Paddle or Lemon Squeezy (kept open; RevenueCat
+supports Paddle as a billing engine).
+
+**Known cost:**
+a local gate is soft — a determined user can patch it out. That is accepted.
+
+**Evidence / source:**
+`docs/plans/2026-12-25-commercial-expansion.md` (phases A-F),
+`docs/plans/2026-12-25-market-research.md`,
+`docs/plans/2026-12-25-revenuecat-integration.md`, `ROADMAP.md` §17.
+Verified while writing: macOS signing wiring already exists
+(`crates/teletype-desktop/Entitlements.plist`, the Apple preflight and
+notarize step in `.github/workflows/release.yml`); the Windows installer is
+already NSIS `.exe`; OCR is the only Windows context piece with no code.
+Phase B assertions were added to `release.yml` on 2026-12-25 and checked for
+YAML and Python syntax only — the workflow has not been run.
+On 2026-12-25 the Apple path was proven end to end on this Mac: a Developer ID
+Application certificate (team `3477R2P24R`, expires 2027-02-01) with its private
+key in the login keychain signed a probe app with the hardened runtime and a
+trusted timestamp, and Apple's notary service returned `Accepted`. See
+`docs/signing-evidence-2026-12-25.md`. The real bundle has not been signed yet.
+
+### Decision D056
+
+**Title:** SaaS subscription at the bottom of the market; entitlement belongs to
+an account
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("go with the lowest price packages
+and this will be SaaS based product") and frozen
+
+**Decision:**
+1. Sold as a **subscription (SaaS)**. There is no lifetime licence, and the
+   licence-key design in D055 is dropped.
+2. Prices, frozen: **Pro $2.99/month or $23.99/year**; **Pro + Cloud $5.99/month
+   or $49.99/year**. Yearly is the default on the pricing card.
+3. The cheapest subscription competitor is Oreen at $2.99/month (cloud only,
+   metered) and $24.99/year. Pro matches the monthly price and is $1 under the
+   yearly one, while staying local-first.
+4. ~~Entitlement is account state on our own service (Cloudflare Worker + D1 +
+   RevenueCat webhook)~~ — superseded by D057: the app talks to RevenueCat's
+   Web SDK directly with the public web key and a random per-install app user
+   id, and keeps a cached grant for offline use.
+5. Fourteen days of offline grace. A clock that went backwards, a corrupt
+   cache or a store error falls back to Free and never locks the app.
+
+**Context:**
+The owner asked for the lowest packages in the market and confirmed the product
+is SaaS. Market research on 2026-12-25 found the cheap end of the category
+(Oreen $2.99, KeycoBoard $3.99, Ratschn €4, WhisperJot $5) undercuts every
+headline app, so pricing above $8.49 would have lost on price with no story to
+defend it.
+
+**Alternatives considered:**
+Match Superwhisper at $8.49/month (rejected: 2.8x the cheapest rival). Charge
+once, like VoiceInk at $39 (rejected by the owner: not SaaS, and it funds no
+updates, notarization or cloud minutes). Anonymous device UUID instead of an
+account (rejected: cannot survive a reinstall or cover two machines).
+
+**Known cost:**
+At $2.99 a card fee near $0.36 per charge takes about 12% of monthly revenue.
+The yearly plan is the default for that reason. Never discount below $2.99.
+
+**Evidence / source:**
+`docs/plans/2026-12-25-market-research.md` §3.1-3.2 (prices checked
+2026-12-25), `docs/plans/2026-12-25-revenuecat-integration.md` §1,
+`crates/teletype-entitlements` (tier table, grant, grace, 11 tests passing),
+`crates/teletype-desktop/src/commands/entitlements.rs`,
+`ui/src/settings/ProSection.tsx`.
+
+### Decision D057
+
+**Title:** Billing is client-side RevenueCat Web SDK; there is no Teletype server
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("simply use revenuecat webview
+paywall"), implemented
+
+**Decision:**
+1. The app talks to RevenueCat directly, from its own webview, with
+   `@revenuecat/purchases-js` and the **public** Web Billing key (`rcb_...`).
+   `purchases.purchase({ rcPackage, htmlTarget })` draws the checkout into an
+   element inside Settings → System, so the user never leaves the app.
+2. No Cloudflare Worker, no D1, no webhook, no session token. Delete the plan
+   for one rather than build it.
+3. The app user id is a random `teletype_<uuid>` created once and kept in
+   `<data dir>/account.json`. There is no sign-in.
+4. Two entitlements in the RevenueCat dashboard: `pro` and `cloud` (cloud
+   implies pro). Package ids are `<plan>_<period>`: `pro_monthly`,
+   `pro_yearly`, `pro_cloud_monthly`, `pro_cloud_yearly`.
+5. The key is read from `TELETYPE_REVENUECAT_WEB_KEY` or
+   `<data dir>/billing.json` (`{"revenuecatWebKey": "rcb_..."}`). A key that
+   does not start with `rcb_` is refused and billing stays off — this makes a
+   pasted secret key a visible no-op instead of a leak.
+6. Billing off is a normal state: the screen shows the cached grant and Free.
+
+**Context:**
+The owner asked why a hosting account was needed at all. The answer: a server
+was only there to keep the RevenueCat *secret* key off the client and to gate
+something a server delivers. Teletype gates its own local features, so the
+public key and the Web SDK cover the whole flow. See
+https://www.revenuecat.com/docs/web/web-billing/web-sdk (read 2026-12-25).
+
+**Alternatives considered:**
+Cloudflare Worker + D1 + webhook (the earlier plan; rejected by the owner as
+needless hosting and an extra failure mode). RevenueCat-hosted paywall via
+`presentPaywall()` (kept as a one-line switch; not used, because the designed
+paywall already exists and is tested).
+
+**Known cost:**
+the gate is enforced on the user's machine, so a local edit can unlock Pro.
+Accepted: the app is MIT and ships all its code. Nothing is served from a
+server, so there is no server-side value to protect.
+
+**Live catalog (created 2026-12-25 with `rc`, verified by `rc offerings verify`):**
+project `proj4ee1e759`, app `app186cdd5612` (`rc_billing`, USD, claimable Stripe
+account `acct_1T92BpGle4ZqgTGD`), entitlements `pro` = `entl3cfe4f7659` and
+`cloud` = `entl7b30f85d7f`, offering `default` = `ofrng87d5ebc5eb` (current)
+with packages `pro_monthly` $2.99/P1M, `pro_yearly` $23.99/P1Y,
+`pro_cloud_monthly` $5.99/P1M, `pro_cloud_yearly` $49.99/P1Y. Public keys:
+production `rcb_XfTdjYZsJISCNyofCTgCeXjlkxWY`, sandbox
+`rcb_sb_TuNQflxBsyTYmrwzYdPAETxIE` (both public by design). All four products
+are on `pro`; the two cloud products are also on `cloud`. A browser with the
+sandbox key read the offering and its four packages from `getOfferings()`.
+
+**Evidence / source:**
+`ui/src/lib/revenuecat.ts`,
+`crates/teletype-desktop/src/commands/entitlements.rs` (`get_billing_config`,
+key + app-user-id rules, 4 tests), `ui/src/test/proSection.test.tsx` (9 tests
+incl. store entitlement, in-app checkout, cancel).
+Not verified: a live purchase — no RevenueCat project or web key exists yet.
+
+### Decision D058
+
+**Title:** The gate is the FEATURE_TABLE, checked in the worker as well as the screen
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("why would i purchase paid where i'm
+getting features in free version? accordingly set the app features lock and
+unlock with purchase"), implemented
+
+**Decision:**
+1. Free keeps the whole daily loop: dictation, cleanup, dictionary, AutoText,
+   history, insights, manual learning, one file, the small local polish model.
+   A Free user must not feel they are running a demo.
+2. Pro sells the three things Free cannot have, and nothing else yet: Command
+   Mode, the learning loop, and (when it lands) per-app styles and the larger
+   local models. Pro + Cloud adds cloud polish.
+3. One answer, one place. `FEATURE_TABLE` in `teletype-entitlements` decides;
+   `get_feature_access` (desktop) applies it and returns
+   `{tier, status, allowed: {feature: bool}}`. The UI asks by feature name
+   (`ui/src/lib/featureAccess.ts`) and never compares tiers.
+4. The gate is also checked where the feature would run: the dictation worker
+   calls `feature_allowed(&data_dir, Feature::CommandMode)` before executing a
+   spoken command, because a lapsed install can still have the switch on. A
+   UI-only gate would be decoration.
+5. Fail closed in the UI: a failed `get_feature_access` locks the features.
+   The backend still falls back to Free and never blocks dictation.
+6. The lock is a panel, not a wall (`ui/src/components/ProLock.tsx`): what the
+   feature does, then one `See plans` button to Settings → System, then a short
+   free/paid line. No countdown, no dark pattern, nothing destructive hidden.
+7. The paywall lists only features the code actually gates. "Batch file
+   transcription", "per-app style routing" and "premium local models" were
+   removed from the bullets until they are gated, so no bullet is a promise.
+
+**Context:**
+The owner's objection was the honest one: with everything free, the plan has no
+reason to exist. The four built-but-unlocked features were already in
+`FEATURE_TABLE`; nothing enforced them, so a buyer got an identical app.
+
+**Alternatives considered:**
+Word/second limits on Free (rejected: contradicts D056's "no word meter" and
+the privacy story). Time-limited trial (rejected: adds clock logic and a
+second failure mode next to the grace window). Server-side gate (impossible:
+D057 has no server).
+
+**Known cost:**
+The gate lives on the user's machine (D057), so a local edit unlocks Pro. The
+buttons for features that are not gated yet (per-app styles in Polish → Style,
+the larger models in Models) are the next lock points.
+
+**Evidence / source:**
+`crates/teletype-entitlements/src/tier.rs` (`Feature::name`, `FEATURE_TABLE`),
+`crates/teletype-desktop/src/commands/entitlements.rs` (`get_feature_access`,
+`feature_allowed`, 11 tests), `crates/teletype-desktop/src/dictation/session/transcribe.rs`
+(worker gate), `ui/src/lib/featureAccess.ts`,
+`ui/src/components/ProLock.tsx`, `ui/src/screens/CommandModeScreen.tsx`,
+`ui/src/screens/polish/learning/LearningSwitches.tsx`,
+`ui/src/test/proLock.test.tsx` (7 tests). Seen in the running app: the Pro lock
+on Command Mode and `See plans` landing on Settings → System; seen in the
+browser preview: the same panel, the unlocked screen at `?pro=active`, and the
+new paywall bullets. Not seen: a purchase unlocking the features, because no
+sandbox purchase has been made yet.
+
+### Decision D059
+
+**Title:** The Teletype Pro page is the one destination for "see plans"
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("make sure our app highlights all
+the USP... in a premium way... a section for subscription and a nice cta")
+
+**Decision:**
+1. `ui/src/screens/ProScreen.tsx` (sidebar group "Plan", id `pro`) is the paywall
+   page. Every "see plans" path now ends there: the `ProLock` panel, the Home
+   plan card (shown only on Free) and the sidebar entry. This supersedes
+   D058 item 6, which sent `See plans` to Settings → System.
+2. Order is fixed: Free first and in full (six rows), then the two features Pro
+   actually gates with a small CSS demo and a "How" line each, then a Free/Pro
+   table, then the plans. A paywall that hides what Free keeps reads as a
+   ransom note.
+3. Rows that are not built (per-app styles, larger local models) say "In
+   development" in the table and are not on a plan card until they are gated.
+4. Checkout is not duplicated: the page embeds `ProSection`, so Settings →
+   System and the Pro page share one set of plan cards and one checkout.
+5. The page uses only `useFeatureAccess` for locked/unlocked badges; it never
+   compares tiers itself (D058 item 3).
+
+**Evidence / source:**
+`ui/src/screens/ProScreen.tsx`, `ui/src/screens/proScreen.css`,
+`ui/src/test/proScreen.test.tsx` (6 tests), `ui/src/App.tsx` (nav + route),
+`ui/src/screens/HomeScreen.tsx` (plan card). Seen in the browser preview:
+hero, Free grid, both Pro cards with their demos, compare table, plan cards
+($23.99 / $49.99). Not seen in the real window: that check was cut short when
+`tauri dev` exited during the rebuild.
+
+### Decision D060
+
+**Title:** The Rewriter calls the spread of tones a bug, not a tuning knob
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("check rewriter prompt and fix it")
+
+**Decision:**
+1. `REWRITER_INSTRUCTION` no longer asks for "formal" English. Tone comes from
+   `CORE_RULES`, user preferences and the per-run instruction only.
+2. The per-run instruction is user data: `one_line_instruction` collapses it to
+   one quoted line, strips `<>` and quotes, drops control characters and caps it
+   at 400 chars. Blank means `DEFAULT_REWRITER_INSTRUCTION`.
+3. A stored row still carrying the old text is migrated by
+   `migrate_rewriter()` at startup; a customised row is left alone.
+
+**Evidence / source:**
+`crates/teletype-core/src/transforms/mod.rs` (`REWRITER_INSTRUCTION`,
+`rewriter_instruction_legacy`, `migrate_rewriter`),
+`crates/teletype-core/src/transforms/prompt.rs` (`one_line_instruction`, 5 new
+tests; 519 `transforms::` tests pass), `crates/teletype-desktop/src/lib.rs`.
+Learning: `.agents/brain/learnings/2026-12-25-rewriter-prompt-tone-conflict.md`.
+Not run: an eval bakeoff of the new text against the old one.
+
+### Decision D061
+
+**Title:** A Teletype App Store Connect record exists; direct distribution still ships
+
+**Date:** 2026-12-25
+
+**Status:** accepted by owner instruction ("use asc linked account for apple mac
+os app"), amending D055 item 6
+
+**Decision:**
+1. D055 item 6 said "Developer ID plus notarization, not the Mac App Store".
+   The owner asked for the App Store, so that clause is narrowed: the app
+   **record** is now registered in App Store Connect, and a Mac App Store build
+   is allowed. Developer ID plus notarization stays the shipping path until a
+   sandboxed build exists and passes review.
+2. Bundle ID `com.teletype.app` (Apple id `T7U7UXC2G4`, platform `UNIVERSAL`,
+   team `3477R2P24R`) is registered through the official API.
+3. The sandbox constraints in D055 remain facts, not opinions: App Sandbox
+   forbids the Accessibility paste helper and the `llama-server` subprocess. A
+   Mac App Store build is therefore a reduced build (no AX injection, no local
+   LLM), and the plan for it must say so before submission.
+
+**Context:**
+The owner asked twice for App Store registration. `asc` is authenticated with
+an App Store Connect API key (`AR2QHDY26Y`) that can manage bundle IDs but
+**cannot create an app record** through the official API — Apple offers no API
+for that. App creation needs a signed-in Apple web session. The owner logged in
+via Blitz, and the record was created on 2026-12-25: App Store Connect ID
+`6852103025`, name `Teletype - app` (`Teletype` was taken), platform `IOS`
+(web create default; bundle ID is universal so macOS can be added later),
+primary locale `en-US`, category `PRODUCTIVITY`, pricing free, version `1.0`.
+Availability is still unset (web availability create returned 404).
+
+**Alternatives considered:**
+Ignore the request and keep D055 as written (rejected: the owner asked twice).
+Ship only to the Mac App Store and drop direct download (rejected: the sandbox
+would remove the paste helper and the local models, which are the product).
+
+**Evidence / source:**
+`asc bundle-ids create --identifier com.teletype.app --name Teletype --platform
+MAC_OS` returned id `T7U7UXC2G4`; `asc apps list --bundle-id com.teletype.app`
+returns no app; `asc web auth status` → `{"authenticated":false}`.
+Remaining steps: `docs/plans/2026-12-25-appstore-record.md`.
+
+### Decision D062
+
+**Title:** The MCP server is local, read-only, and text-only
+
+**Date:** 2026-12-25
+
+**Status:** accepted (implemented in `crates/teletype-mcp`, 9 tests pass)
+
+**Decision:**
+1. `teletype-mcp` is a separate crate and binary that speaks MCP over stdio,
+   JSON-RPC 2.0, one message per line. It is not started by the app.
+2. Five read tools: `history_list`, `history_search`, `history_get`,
+   `insights_summary`, `dictionary_list`. No write tool exists, so a client
+   cannot edit or delete anything through this surface.
+3. The server opens SQLite read-only and reads `dictionary.json`; it never
+   writes a file and makes no network call.
+4. **Audio never leaves the machine.** No tool returns `recording_path`, and
+   the `initialize` instructions tell the client that dictation text is
+   personal.
+5. Scope is fixed at these three data sets for now. Adding a tool that writes,
+   reaches the network, or exposes audio needs a new decision.
+
+**Context:**
+The owner asked for a local MCP server and left the scope to the agent.
+History, insights and the dictionary are the data a local assistant can use
+without new privacy surface.
+
+**Alternatives considered:**
+Expose the whole command surface, including dictation control (rejected for
+now: a write tool would let a client start or delete takes, and that needs its
+own threat model). Run as part of the app (rejected: a separate binary keeps
+the app free of a listening server).
+
+**Evidence / source:**
+`crates/teletype-mcp/` (lib, data, tools, main; 9 unit tests),
+`docs/mcp-server.md`. Smoke-tested on the real data dir on 2026-12-25:
+`history_list` returned two rows, `history_search` matched, `insights_summary`
+returned the Insights payload, `dictionary_list` returned words from
+`dictionary.json`. The lexicon table was empty on this Mac, which is why the
+merge reads both sources.
+
 ## 8. Known constraints
 
 Record constraints that future agents must know.
 
 | Constraint | Why it exists | Evidence / source |
 |---|---|---|
+| Web Billing products cannot be created by the RevenueCat API | `POST /v2/projects/{id}/products` states: "This endpoint does not allow to create Web Billing products"; they come from the billing provider (Stripe) and are imported by `store_identifier` / `price_identifier` | `revenuecat.com/docs/api-v2/product` (read 2026-12-25); D057 |
+| No RevenueCat CLI or MCP on this host | `command -v revenuecat` is empty, no npx package, and no MCP entry in `~/.claude.json` or `~/.codex/config.toml` (checked 2026-12-25). The installed RevenueCat assets are skills only, so catalog work needs a pasted v2 key | verified 2026-12-25 |
 | Never link llama.cpp in-process | ggml duplicate symbols vs whisper.cpp | `ROADMAP.md` §14 (formerly `checkpoint.md`), D002 |
 | `llama-server` must be one self-contained binary (static, `LLAMA_OPENSSL=OFF`) | `tauri.conf.json` bundles that single file: a shared build needs ~10 sibling dylibs via an absolute `/tmp` LC_RPATH, and the default link pulls Homebrew `libssl` | G009, L004, `scripts/build-llama-server.sh` |
 | Never re-host or bundle publisher model weights | EG-1 Community Model License 1.0 clause 2 (the `eg-1` entry itself was removed in P3.9, 2026-10-15) | `roadmap.md` license analysis; commit `1ebd339` |
@@ -3458,6 +3926,7 @@ Keep only the most important summaries and links to detailed learnings.
 
 | L099 | **Polish formatting is a code layer, not a prompt promise.** Small models ignore generic capitalization advice (L059) and card-locked cleanup prompts cannot be reprompted, so transforms/capitalization.rs and transforms/agreement.rs run at the engine exit for accepted Polish results: sentence-start capitals after .?!, ellipsis, newlines and quotes (protecting abbreviations/initials/decimals/domains), plus a closed set of unambiguous subject-verb fixes (she don't -> she doesn't, I has -> I have). The 2B/0.8B prompts now name tense/agreement with inline examples; fallback stays byte-for-byte. All bindings moved into one Shortcuts section inside Settings, with read-only links elsewhere. | polish / transforms / settings | candidate (unit + integration tests, no live model A/B yet) | learnings/2026-11-24-polish-formatting-is-a-code-layer.md |
 | L100 | **A tray app that hides its window on close must handle `tauri::RunEvent::Reopen`, or the Dock icon does nothing.** `CloseRequested` on `main` is `prevent_close()` + `hide()`, so the app keeps running with no window; macOS reports the Dock-icon click as `Reopen`, and with no branch for it the click was dropped — the app looked hung ("never comes to the foreground") while being perfectly healthy. `single_instance` only fires on a *second launch*. Fix: `Reopen` unminimizes/shows/focuses `main` and, when `hotkey_liveness::hotkey_live(&configured_hotkey)` is `Some(false)`, calls `permission_watch::reregister_hotkey_now`, so returning to the app also repairs a hotkey the watcher rate-limits to one recovery per episode. Context: the reported pre-release (v0.2.21) also carries L095's main-thread freeze, whose fix is contained in `v0.2.22` only. | desktop / lib.rs windows + run hook | verified (code read, compiles, 649 lib tests; Dock click not exercised) | `learnings/2026-11-25-hidden-window-dock-click-did-nothing.md` |
+| L102 | **To reach a Settings screen in the running app, finish onboarding in the settings file first, and prefer tests over screenshot automation.** Onboarding gates every screen behind `hasCompletedOnboarding`, which lives in `~/Library/Application Support/com.teletype.app/settings.json` (`{"hasCompletedOnboarding":true}`, then relaunch; serde defaults fill the rest, and `--e2e`-only `TELETYPE_E2E_CONFIG_DIR` does not apply to a normal run). Driving the window with `osascript … click at` / `keystroke` is not reliable on this host: another app's window takes focus between the `set frontmost` and the event, so clicks and keys land in the wrong app (one stray Escape became the Prompt Engineer hotkey). Verify UI state with a vitest render of the component and the `?demo` browser preview; treat a native-window screenshot as optional evidence, and say so when it was not taken. | verification / dev loop / GUI automation | verified (2026-12-25: app reached Settings, clicks misrouted) | — |
 | L101 | **A contract-test row can go silently vacuous when the UI file it names moves.** `ipc_contract.rs` contract_03 skips a row whose TS file exists but does not declare the interface (`continue`), so repointing a row at the wrong file keeps the suite green while checking nothing. Repoint each row to the file that declares the type, replace rows whose type has no UI consumer left, and prove each touched row with one mutation. | tests / ipc_contract | verified (mutation run 2026-11-29) | `learnings/2026-11-29-guard-rows-can-go-vacuous-when-files-move.md` |
 
 ---
@@ -3555,9 +4024,10 @@ The brain must describe the checkout it sits in, not a historical snapshot.
   ("no brain change needed"). Do not manufacture entries, and do not leave a
   known-stale section standing because it was not in the diff.
 - Recorded IDs are unique: D001–D043 plus D044 (Notetaker), D045 (fetched
-  model weights), D046–D054 (Sentry, no-unload rule, and later decisions;
-  D054 is the Polish and Settings consolidation. D044 is not a polish
-  decision, whatever older briefs say).
+  model weights), D046–D060 (Sentry, no-unload rule, the Pro tier and the
+  Rewriter tone; D054 is the Polish and Settings consolidation, D055 the Pro
+  tier, D060 the Rewriter tone. D044 is not a polish decision, whatever older
+  briefs say), D061 (App Store record) and D062 (local MCP server).
   A duplicate ID or a
   reference to a decision that does not match its block is a defect to fix on
   sight (see the D011/D016/D017/D020 corrections made 2026-11-19).
@@ -3589,6 +4059,7 @@ Do not add:
 | 2026-11-26 | Plans 001–021 all DONE (17 commits on main @ `11a2dc7`). Cherry-picked batch 1 (001–007) from `advisor/*` branches. Batch 3 (014–018): engine pins in notices + pin check (11 checks), updater aligned to 2.13.3 + plugin version check, `@tauri-apps/cli` exact-pinned, `eprintln!` → `tracing` in audio callbacks. Batch 4 (019–021): FTS5 history search (use `bundled` not `bundled-full` — the latter breaks FTS5 DDL), last-dictation timing panel in Developer tab, Windows `DeliveryIo` seam (enigo + arboard; cross-compile unverified). Freshness marker → `11a2dc7`. |
 | 2026-11-27 | Full health review after critical-fix work: current branch is `main` @ `08fb3dd` (ahead of origin by one commit), one primary checkout plus 11 additional local worktrees; generated agent adapters 24/24 current; decision IDs unique through D053. Added D053: recorded delivery target must be revalidated at the injection seam. Per-entry history removal now awaits durable SQLite acknowledgment before memory/recording cleanup. Updated L038/L087 with regression evidence; nine existing candidate learnings remain candidates because their stated live/human promotion evidence is outstanding. |
 | 2026-11-29 | P3-3 to P3-5 of the Polish and Settings consolidation: added **D054**, learning **L101**; freshness marker → `v0.3.0` / `c92da8b`; status update, current-work topology (2026-11-29) and §5 repo map (Polish tabs, Settings tabs, settings visibility registry) refreshed; §14 decision-ID range → D001–D054. |
+| 2026-12-25 | Version 0.4.0; added **D061** (App Store Connect record allowed by owner instruction, amending D055 item 6; bundle ID `com.teletype.app` = `T7U7UXC2G4`, app record created (App Store Connect ID `6852103025`, name `Teletype - app`, platform `IOS`, universal bundle ID)) and **D062** (new `crates/teletype-mcp` read-only MCP server). §5 repo map: workspace member count corrected to 13 and the MCP crate row added. App record created: `6852103025` (`Teletype - app`, platform `IOS`, universal bundle ID). Remaining App Store work and two submission blockers (sandbox; guideline 3.1.1 vs web billing) in `docs/plans/2026-12-25-appstore-record.md`. |
 
 ## 15. Future company brain hook
 

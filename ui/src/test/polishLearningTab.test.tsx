@@ -77,6 +77,9 @@ function setup(responses: Record<string, unknown> = {}, active = true) {
     update_settings_patch: null,
     set_personalization_enabled: null,
     set_profile_settings: null,
+    // These tests exercise the switches, so the install holds Pro; the lock
+    // itself is covered in proLock.test.tsx.
+    get_feature_access: { tier: "pro", status: "active", allowed: { learning_loop: true } },
     ...responses,
   });
   mockListenCapture();
@@ -172,6 +175,8 @@ describe("Learning tab switches", () => {
           return SETTINGS;
         case "update_settings_patch":
           return null;
+        case "get_feature_access":
+          return { tier: "pro", status: "active", allowed: { learning_loop: true } };
         default:
           throw new Error(`[test] unexpected invoke: ${cmd}`);
       }

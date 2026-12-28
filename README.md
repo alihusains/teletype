@@ -233,6 +233,13 @@ To rebuild the local LLM server binary used for polish:
 scripts/build-llama-server.sh
 ```
 
+## Local MCP server
+
+`cargo build -p teletype-mcp` builds a small Model Context Protocol server that
+lets a local AI client read your history, insights and dictionary. It is
+read-only, it makes no network call, and it never exposes audio. See
+[docs/mcp-server.md](docs/mcp-server.md) for the tool list and client config.
+
 ## Status
 
 - **macOS** — fully implemented: dictation, text injection, global hotkeys,

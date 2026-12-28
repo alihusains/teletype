@@ -418,11 +418,32 @@ jobs:
         # `env` is not available in a step-level `if`, so branch in the shell.
         # An unsigned build is published deliberately (see the header): a build
         # that reaches users beats a signed build that never ships.
+        #
+        # Once credentials exist this step stops reporting and starts
+        # asserting: notarization that silently fails is the easiest way to
+        # ship a build that still shows the Gatekeeper warning. The plan
+        # (docs/plans/2026-12-25-commercial-expansion.md, phase B) makes three
+        # checks: the Developer ID authority, the hardened runtime flag, and
+        # Gatekeeper acceptance. All three are skipped on the unsigned path.
         run: |
           if [ -n "$(printf '%s' "${APPLE_CERTIFICATE:-}" | tr -d '[:space:]')" ]; then
-            echo "Apple signing credentials present: the app is signed and notarized."
-            spctl --assess --type execute --verbose \
-              "$CARGO_TARGET_DIR"/release/bundle/macos/*.app
+            APP="$(ls -d "$CARGO_TARGET_DIR"/release/bundle/macos/*.app | head -1)"
+            echo "Apple signing credentials present: checking $APP"
+            SIGN_INFO="$(codesign -dv --verbose=4 "$APP" 2>&1)"
+            echo "$SIGN_INFO"
+            if ! printf '%s' "$SIGN_INFO" | grep -q 'Authority=Developer ID Application'; then
+              echo "::error::$APP is signed, but not with a Developer ID Application certificate."
+              exit 1
+            fi
+            if ! printf '%s' "$SIGN_INFO" | grep -q 'flags=.*runtime'; then
+              echo "::error::$APP is missing the hardened runtime flag. Notarization will reject it."
+              exit 1
+            fi
+            spctl --assess --type execute --verbose "$APP"
+            if ! spctl --assess --type execute "$APP" 2>&1 | grep -q 'accepted'; then
+              echo "::error::$APP was not accepted by Gatekeeper. Notarization did not take effect."
+              exit 1
+            fi
           else
             echo "::warning::No usable APPLE_CERTIFICATE secret (absent or empty). Publishing an UNSIGNED build."
             echo "::warning::macOS Gatekeeper will block first launch until the user"
@@ -1184,6 +1205,24 @@ jobs:
               # unsigned release: publish it as a pre-release with the
               # zero-platform manifest, which disables in-app updates.
               print("::warning::ALLOW_NO_UPDATER=true: publishing unsigned, with a zero-platform updater manifest (in-app updates disabled).")
+
+          # A signed release must cover both platforms Teletype ships to. The
+          # one-platform manifest is the easiest mistake to ship and the
+          # hardest to notice: that platform's users are simply never offered
+          # an update again. Intel is exempt because its job is
+          # `continue-on-error` and its payload is genuinely optional.
+          if key_present and not (not key_present and allow):
+              missing = [
+                  p for p in ("darwin-aarch64", "windows-x86_64")
+                  if p not in platforms
+              ]
+              if missing:
+                  print(
+                      "::error::Signed release, but the updater manifest omits "
+                      f"{', '.join(missing)}. Those users would never be offered "
+                      "an update. Refusing to publish."
+                  )
+                  raise SystemExit(1)
 
           manifest = {
               "version": version,

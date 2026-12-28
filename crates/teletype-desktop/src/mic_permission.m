@@ -1,40 +1,32 @@
 // macOS permission helpers (microphone + accessibility).
 //
-// The AVAudioApplication API (macOS 14+) is the correct way to query and
-// request mic access, but its shared instance + recordPermission property are
-// awkward to reach from pure Rust/objc2 0.6 (no easy block construction, and
-// the selectors differ from the older AVCaptureDevice API). So we expose
-// tiny C functions that own the Obj-C calls.
+// The AVFoundation capture-device API is the canonical, cross-version way to
+// query and request microphone access. It reliably registers the app in the
+// system TCC database (so it shows up in System Settings > Privacy &
+// Security > Microphone) and shows the native permission prompt. The newer
+// AVAudioApplication API (macOS 14+) has been observed not to register the
+// app in TCC on macOS 26, which left the app permanently absent from the
+// Microphone list.
 
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
-#import <objc/runtime.h>
+#import <AppKit/AppKit.h>
 
 // Returns the current mic authorization status as an int:
 //   0 = notDetermined, 1 = granted, 2 = denied
-//
-// AVAudioApplicationRecordPermission uses 4-char codes, NOT plain ints:
-//   Undetermined = 'undt', Denied = 'deny', Granted = 'grnt'.
 int teletype_mic_authorization_status(void) {
     @autoreleasepool {
-        Class cls = NSClassFromString(@"AVAudioApplication");
-        if (!cls) {
-            return 0;
+        AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+        switch (status) {
+            case AVAuthorizationStatusAuthorized:
+                return 1;
+            case AVAuthorizationStatusDenied:
+            case AVAuthorizationStatusRestricted:
+                return 2;
+            default:
+                return 0;
         }
-        id shared = [cls performSelector:@selector(sharedInstance)];
-        if (!shared) {
-            return 0;
-        }
-        AVAudioApplication *app = (AVAudioApplication *)shared;
-        AVAudioApplicationRecordPermission perm = app.recordPermission;
-        if (perm == AVAudioApplicationRecordPermissionGranted) {
-            return 1;
-        }
-        if (perm == AVAudioApplicationRecordPermissionDenied) {
-            return 2;
-        }
-        return 0;
     }
 }
 
@@ -43,11 +35,8 @@ int teletype_mic_authorization_status(void) {
 // Non-blocking: the completion handler is a no-op.
 void teletype_request_mic_permission(void) {
     @autoreleasepool {
-        Class cls = NSClassFromString(@"AVAudioApplication");
-        if (!cls) {
-            return;
-        }
-        [cls requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
+                                 completionHandler:^(BOOL granted) {
             (void)granted;
         }];
     }
@@ -59,16 +48,9 @@ int teletype_accessibility_trusted(void) {
 }
 
 // Shows the system accessibility prompt that directs the user to enable the
-// app in System Settings > Privacy & Security > Accessibility. Unlike the mic
-// prompt, this is the only programmatic way to nudge the user toward granting
-// accessibility — there is no "grant" API.
+// app in System Settings > Privacy & Security > Accessibility.
 void teletype_request_accessibility_permission(void) {
     @autoreleasepool {
-        // Build the options dictionary with an explicitly allocated CFString
-        // key instead of the raw CFSTR constant array. CFDictionaryCreate with
-        // a C array of CFSTR constants crashed inside __NSDictionaryI_new
-        // (EXC_BAD_ACCESS) when called from a tokio worker thread; the
-        // CFStringCreateWithCString path does not.
         CFStringRef key =
             CFStringCreateWithCString(NULL, "AXTrustedCheckOptionPrompt", kCFStringEncodingUTF8);
         const void *ks[] = {(const void *)key};
@@ -82,35 +64,74 @@ void teletype_request_accessibility_permission(void) {
     }
 }
 
-// Checks the system TCC database for accessibility permission by bundle ID.
-// Returns 1 if granted (auth_value=2), 0 otherwise.
-// This is more reliable than AXIsProcessTrusted() for ad-hoc signed apps
-// where the code signature hash changes between builds.
+// Functional check: can we actually read another app's UI via the AX API?
+// Targets SystemUIServer (always running) so it does not depend on a focused
+// app and reflects a runtime grant even when AXIsProcessTrusted() is stale.
 int teletype_tcc_accessibility_granted(void) {
     @autoreleasepool {
-        // We can't use SQLite directly from Obj-C without linking libsqlite3,
-        // so we use the accessibility API to check if we can actually
-        // read another app's UI elements.
+        // First try the focused application attribute (fast path).
         AXUIElementRef sysWide = AXUIElementCreateSystemWide();
-        if (!sysWide) return 0;
-        
-        // Try to get the focused application - if this works, we have accessibility
-        AXUIElementRef focusedApp = NULL;
-        AXError err = AXUIElementCopyAttributeValue(sysWide, 
-            kAXFocusedApplicationAttribute, (CFTypeRef *)&focusedApp);
-        
-        int result = 0;
-        if (err == kAXErrorSuccess && focusedApp) {
-            result = 1;
-            CFRelease(focusedApp);
+        if (sysWide) {
+            AXUIElementRef focusedApp = NULL;
+            AXError err = AXUIElementCopyAttributeValue(sysWide,
+                kAXFocusedApplicationAttribute, (CFTypeRef *)&focusedApp);
+            if (err == kAXErrorSuccess && focusedApp) {
+                CFRelease(focusedApp);
+                CFRelease(sysWide);
+                return 1;
+            }
+            CFRelease(sysWide);
         }
-        CFRelease(sysWide);
-        return result;
+
+        // Fallback: target SystemUIServer (always running) and read its role.
+        // This requires accessibility permission but no focused app.
+        NSArray *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+        for (NSRunningApplication *app in apps) {
+            NSString *bid = [app bundleIdentifier];
+            if (bid && [bid isEqualToString:@"com.apple.systemuiserver"]) {
+                pid_t pid = [app processIdentifier];
+                if (pid > 0) {
+                    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+                    if (axApp) {
+                        CFTypeRef value = NULL;
+                        AXError err = AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute, &value);
+                        if (value) CFRelease(value);
+                        CFRelease(axApp);
+                        if (err == kAXErrorSuccess) {
+                            return 1;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+
+        // Last fallback: try any non-self running app.
+        pid_t selfPid = [[NSProcessInfo processInfo] processIdentifier];
+        for (NSRunningApplication *app in apps) {
+            pid_t pid = [app processIdentifier];
+            if (pid <= 0 || pid == selfPid) continue;
+            AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+            if (axApp) {
+                CFTypeRef value = NULL;
+                AXError err = AXUIElementCopyAttributeValue(axApp, kAXRoleAttribute, &value);
+                if (value) CFRelease(value);
+                CFRelease(axApp);
+                if (err == kAXErrorSuccess) {
+                    return 1;
+                }
+                // If we get APIDisabled, accessibility is off; stop trying.
+                if (err == kAXErrorAPIDisabled) {
+                    return 0;
+                }
+            }
+        }
+        return 0;
     }
 }
 
-// Check TCC database for accessibility grant by bundle ID.
-// Spawns sqlite3 to query the system TCC.db. Returns 1 if granted.
+// Check TCC database for accessibility grant by bundle ID (requires Full
+// Disk Access to read; returns 0 without it).
 int teletype_tcc_db_accessibility_granted(void) {
     @autoreleasepool {
         NSString *query = @"SELECT auth_value FROM access WHERE service='kTCCServiceAccessibility' AND client='com.teletype.app';";
@@ -120,63 +141,20 @@ int teletype_tcc_db_accessibility_granted(void) {
         NSPipe *pipe = [NSPipe pipe];
         [task setStandardOutput:pipe];
         [task setStandardError:[NSPipe pipe]];
-        
+
         @try {
             [task launch];
         } @catch (NSException *e) {
             return 0;
         }
         [task waitUntilExit];
-        
+
         if (task.terminationStatus != 0) {
             return 0;
         }
-        
+
         NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
         NSString *result = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         return [result isEqualToString:@"2\n"] ? 1 : 0;
-    }
-}
-
-
-// Debug: write the TCC check result to a temp file so we can inspect it
-void teletype_debug_tcc_check(void) {
-    @autoreleasepool {
-        int ax = AXIsProcessTrusted() ? 1 : 0;
-        int axel = 0;
-        AXUIElementRef sysWide = AXUIElementCreateSystemWide();
-        if (sysWide) {
-            AXUIElementRef focusedApp = NULL;
-            AXError err = AXUIElementCopyAttributeValue(sysWide,
-                CFSTR("AXFocusedApplication"), (CFTypeRef *)&focusedApp);
-            if (err == kAXErrorSuccess && focusedApp) {
-                axel = 1;
-                CFRelease(focusedApp);
-            }
-            CFRelease(sysWide);
-        }
-        int tccdb = 0;
-        int tccdb_err = -1;
-        @try {
-            NSTask *task = [[NSTask alloc] init];
-            [task setLaunchPath:@"/usr/bin/sqlite3"];
-            [task setArguments:@[@"/Library/Application Support/com.apple.TCC/TCC.db",
-                @"SELECT auth_value FROM access WHERE service='kTCCServiceAccessibility' AND client='com.teletype.app';"]];
-            NSPipe *outPipe = [NSPipe pipe];
-            [task setStandardOutput:outPipe];
-            [task setStandardError:[NSPipe pipe]];
-            [task launch];
-            [task waitUntilExit];
-            tccdb_err = (int)task.terminationStatus;
-            if (tccdb_err == 0) {
-                NSData *data = [outPipe.fileHandleForReading readDataToEndOfFile];
-                NSString *result = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                tccdb = [result hasPrefix:@"2"] ? 1 : 0;
-            }
-        } @catch (NSException *e) {
-            tccdb_err = -2;
-        }
-        NSString *msg = [NSString stringWithFormat:@"ax=%d axel=%d tccdb=%d tccdb_err=%d", ax, axel, tccdb, tccdb_err];
-        [msg writeToFile:@"/tmp/teletype_tcc_debug.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
 }

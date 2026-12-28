@@ -1079,6 +1079,9 @@ export function installBrowserPreview(): void {
   // reads neither the phrases nor the control line, and no other flag shows that.
   const speako = params.has("speako");
   const onboarding = params.has("onboarding");
+  // Reviews the Licence screen in each subscription state: `?pro` (active),
+  // `?pro=grace` (offline grace), `?pro=expired`, `?pro=unverifiable`.
+  const proState = params.has("pro") ? (params.get("pro") || "active") : null;
   // Reviews the CPU-only llama-server build (Windows, Intel Mac) on Apple
   // Silicon, where the polish rows a host cannot carry would otherwise all
   // report true and the "slow on this computer" label would never render.
@@ -1130,6 +1133,88 @@ export function installBrowserPreview(): void {
           ...(speako ? { selectedLlmModel: "speakoflow-mini" } : {}),
           ...(demo ? { activeStyleProfile: "style-professional" } : {}),
         });
+      }
+      // Teletype Pro fixtures. The prices are copied from
+      // `crates/teletype-desktop/src/commands/entitlements.rs`; the Rust side
+      // is the source of truth at runtime and the UI never invents a price.
+      if (cmd === "get_pro_plans") {
+        return [
+          {
+            id: "pro",
+            name: "Teletype Pro",
+            tagline: "For people who dictate all day",
+            monthlyCents: 299,
+            yearlyCents: 2399,
+            // Same bullets as `plans()` in Rust, which gates them.
+            highlights: [
+              "Command Mode: speak an action, it happens",
+              "The learning loop: it learns from your edits",
+              "Every update, signed and notarized",
+              "Priority support by email",
+            ],
+            recommended: true,
+          },
+          {
+            id: "pro_cloud",
+            name: "Teletype Pro + Cloud",
+            tagline: "Pro, plus a cloud model when local is not enough",
+            monthlyCents: 599,
+            yearlyCents: 4999,
+            highlights: [
+              "Everything in Pro",
+              "A monthly allowance of cloud polish",
+              "Text only. Audio never leaves the machine",
+            ],
+            recommended: false,
+          },
+        ];
+      }
+      if (cmd === "get_entitlement") {
+        const now = Math.floor(Date.now() / 1000);
+        const paidThrough = now + 30 * 24 * 3600;
+        const state = proState ?? "free";
+        const tier = state === "free" || state === "expired" ? "free" : "pro";
+        return {
+          tier,
+          status: state,
+          daysLeft: state === "grace" ? 9 : 0,
+          paidThrough: state === "free" ? 0 : paidThrough,
+          grantedTier: state === "free" ? "free" : "pro",
+          evaluatedAt: now,
+        };
+      }
+      if (cmd === "get_feature_access") {
+        // Mirrors `get_feature_access` in Rust for the preview's pro state, so
+        // a reviewer can see both sides of every gate without a backend.
+        const state = proState ?? "free";
+        const tier = state === "free" || state === "expired" ? "free" : "pro";
+        const locked = {
+          command_mode: false,
+          learning_loop: false,
+          style_per_app_routing: false,
+          polish_local_premium: false,
+          cloud_polish: false,
+        };
+        return {
+          tier,
+          status: state,
+          allowed: tier === "free" ? { ...locked } : { ...locked, command_mode: true, learning_loop: true },
+        };
+      }
+      if (cmd === "get_billing_config") {
+        // The preview has no RevenueCat project, so billing is off here.
+        return {
+          configured: false,
+          webApiKey: "",
+          appUserId: "preview",
+          entitlementId: "pro",
+          cloudEntitlementId: "cloud",
+        };
+      }
+      if (cmd === "start_pro_checkout") {
+        // The browser preview must not navigate away from the screen being
+        // reviewed, so the checkout URL is returned but never opened.
+        return `https://teletype.app/pro?preview=1&plan=${String(cmdArgs?.plan ?? "")}`;
       }
       if (cmd === "get_runtime_status" && ready) {
         return clone({

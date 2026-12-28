@@ -12,6 +12,8 @@ members = [
     "crates/teletype-desktop",
     "crates/teletype-eval",
     "crates/teletype-decider",
+    "crates/teletype-entitlements",
+    "crates/teletype-mcp",
 ]
 exclude = [
     "crates/teletype-core/fuzz",
@@ -30,7 +32,7 @@ exclude = [
 silero-vad-pure = { path = "vendor/silero-vad-pure" }
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"

@@ -411,3 +411,42 @@ cargo fmt --all -- --check
 cargo clippy --workspace -- -D warnings
 bash scripts/check-brain-freshness.sh
 ```
+
+---
+
+## 17. Commercial expansion (2026-12-25) — approved, partly shipped
+
+Approved by the owner on 2026-12-25; the **D001 conflict** is resolved in the
+brain (D055, amended by D056). The app stays MIT; Pro is an **account
+subscription** at the bottom of the market: $2.99/mo or $23.99/yr, and $5.99/mo
+or $49.99/yr with cloud polish. No lifetime plan.
+
+Shipped so far:
+
+- **Signing proven on this Mac.** Developer ID Application (team `3477R2P24R`)
+signed a probe app with the hardened runtime and a trusted timestamp, and
+Apple's notary service returned `Accepted` — see
+`docs/signing-evidence-2026-12-25.md`. The real bundle is not signed yet.
+- **`crates/teletype-entitlements`.** Tier table (one row per feature, a test
+that fails when a feature is missing), signed grant, 14-day offline grace,
+clock-tamper guard, atomic cache with corrupt-file quarantine. 11 tests pass.
+- **Paywall.** `ui/src/settings/ProSection.tsx` in Settings → System, with Rust
+commands `get_entitlement`, `get_pro_plans`, `start_pro_checkout`. Prices live
+in Rust, so the UI cannot invent one. Previewed in the browser at
+`http://localhost:1420/?pro=grace` (dev shim), plus `/`, `?pro`, `?pro=expired`.
+
+Still open: the account service (Worker + D1 + RevenueCat webhook), the real
+RevenueCat products, the CI secrets, and Windows hardware evidence.
+
+| Document | What it covers |
+|---|---|
+| `docs/plans/2026-12-25-commercial-expansion.md` | Master plan: phases A-F, Windows gap audit, signing steps, gates, harms |
+| `docs/plans/2026-12-25-market-research.md` | Competitor prices checked 2026-12-24/25, segments, estimated sizing |
+| `docs/plans/2026-12-25-revenuecat-integration.md` | Desktop RevenueCat architecture, gated-feature table, privacy contract |
+
+Verified while writing the proposal: the macOS signing wiring already exists
+(`Entitlements.plist`, `bundle.macOS.entitlements`, the Apple preflight and
+notarize step in `release.yml`), so the remaining work is credentials plus
+assertions, not a new pipeline. The Windows installer already exists too (NSIS
+`.exe`); the real gap is hardware evidence, and OCR is the only missing piece
+of the Windows context layer.

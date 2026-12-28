@@ -66,6 +66,8 @@ function renderScreen(opts: RenderOpts = {}): void {
     },
     list_command_deciders: deciders === "installed" ? DECIDERS : [],
     save_settings: null,
+    // These tests are about the screen, so the install holds Pro.
+    get_feature_access: { tier: "pro", status: "active", allowed: { command_mode: true } },
   });
   mockListenCapture();
   render(<CommandModeScreen />);
@@ -129,6 +131,8 @@ describe("Command Mode screen", () => {
       if (cmd === "get_settings")
         return { commandModeEnabled: true, commandHotkey: "Cmd+Shift+.", commandDeciderModel: "neudecide-q4" };
       if (cmd === "list_command_deciders") return DECIDERS;
+      if (cmd === "get_feature_access")
+        return { tier: "pro", status: "active", allowed: { command_mode: true } };
       throw new Error(`[tauriMock] unexpected invoke: ${cmd}`);
     });
     mockListenCapture();

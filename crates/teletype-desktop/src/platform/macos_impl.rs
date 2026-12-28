@@ -26,10 +26,9 @@ impl Platform for MacosPlatform {
         let mic = std::panic::catch_unwind(microphone_status).unwrap_or(PermissionState::Denied);
         // accessibility_trusted does a CGEvent tap round-trip; on a busy
         // first launch it can stall, which used to hang get_permissions and
-        // leave the onboarding screen blank. Run it off the main thread.
-        let accessibility = std::thread::spawn(accessibility_trusted)
-            .join()
-            .unwrap_or(false);
+        // leave the onboarding screen blank. Run it off the main thread and
+        // give it a hard time limit, so the command always answers.
+        let accessibility = accessibility_trusted_bounded();
         vec![
             Permission {
                 kind: PermissionKind::Microphone,
@@ -243,13 +242,111 @@ pub(crate) fn accessibility_trusted() -> bool {
     extern "C" {
         fn teletype_tcc_accessibility_granted() -> i32;
         fn teletype_tcc_db_accessibility_granted() -> i32;
+        fn teletype_accessibility_trusted() -> i32;
     }
-    // SAFETY: both are pure C functions with no shared mutable state.
+    // SAFETY: all are pure C functions with no shared mutable state.
     let functional = unsafe { teletype_tcc_accessibility_granted() } == 1;
+    let tccdb = unsafe { teletype_tcc_db_accessibility_granted() } == 1;
+    // Canonical in-process check (AXIsProcessTrusted).
+    if unsafe { teletype_accessibility_trusted() } == 1 {
+        return true;
+    }
+    // Functional fallback (focused app present + accessibility granted).
     if functional {
         return true;
     }
-    // Fall back to TCC DB check for ad-hoc signed dev builds.
-    // SAFETY: pure C function that reads the TCC database; no shared mutable state.
-    (unsafe { teletype_tcc_db_accessibility_granted() } == 1)
+    // Last resort: TCC database (only readable with Full Disk Access).
+    if tccdb {
+        return true;
+    }
+    // Reliable fallback: a helper launched via LaunchServices (`open`) is its
+    // own responsible process, so its AXIsProcessTrusted() reflects this app's
+    // own grant instead of the launching process's. Cached for 3 seconds to
+    // avoid spamming launches.
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> =
+        std::sync::Mutex::new(None);
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((t, v)) = *guard {
+            if t.elapsed() < std::time::Duration::from_secs(3) {
+                return v;
+            }
+        }
+    }
+    let result = subprocess_accessibility_check();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((std::time::Instant::now(), result));
+    }
+    result
+}
+
+/// Runs [`accessibility_trusted`] with a time limit.
+///
+/// The AX round trip and the `open`-launched probe can both stall (a busy
+/// first launch, the system still settling a fresh grant, or a TCC prompt on
+/// screen). A bare `join()` then waits forever and `get_permissions` never
+/// answers, which traps the permission step on "Loading permissions…".
+/// A timeout reports "not granted" instead: the UI then shows the Grant and
+/// Open System Settings buttons, which is the correct next action anyway, and
+/// the next poll re-reads the real state.
+fn accessibility_trusted_bounded() -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(accessibility_trusted());
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(AX_CHECK_TIMEOUT_MS)) {
+        Ok(granted) => granted,
+        Err(_) => {
+            tracing::warn!(
+                timeout_ms = AX_CHECK_TIMEOUT_MS,
+                "accessibility check did not finish; reporting not granted"
+            );
+            false
+        }
+    }
+}
+
+/// Upper bound for one accessibility check, in milliseconds. Generous enough
+/// for the `open`-launched probe (which polls for ~2 s) but short enough that
+/// the UI never looks frozen.
+const AX_CHECK_TIMEOUT_MS: u64 = 4000;
+
+/// Launch a detached helper that evaluates AXIsProcessTrusted() as its own
+/// responsible process and writes the result to a temp file.
+fn subprocess_accessibility_check() -> bool {
+    use std::process::Command;
+    // Use a path inside the app's (possibly sandboxed) home so the file is
+    // writable under the Mac App Store sandbox; /tmp is not.
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let out_path = format!("{}/teletype_axprobe.txt", home);
+    let _ = std::fs::remove_file(&out_path);
+    // Launch via `open` so the helper is its own responsible process (not a
+    // child of this app/terminal, which would inherit the parent's grant).
+    // Use the bundle id + `-n` (force a new instance) form: the plain path
+    // form activates the already-running instance and never delivers --args,
+    // which left the probe file unwritten and the check timing out.
+    let out_arg = out_path.clone();
+    let status = Command::new("open")
+        .arg("-n")
+        .arg("-g")
+        .arg("-j")
+        .arg("-b")
+        .arg("com.teletype.app")
+        .arg("--args")
+        .arg("--accessibility-trusted")
+        .arg("--out")
+        .arg(out_arg.as_str())
+        .status();
+    if status.is_err() {
+        return false;
+    }
+    // Poll for the result file (up to ~2s).
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(s) = std::fs::read_to_string(&out_path) {
+            let _ = std::fs::remove_file(&out_path);
+            return s.trim() == "1";
+        }
+    }
+    let _ = std::fs::remove_file(&out_path);
+    false
 }

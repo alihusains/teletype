@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { errorMessage } from "../../lib/errors";
 import { Row, SecondaryButton, Section, Segmented, Select, Toggle } from "../primitives";
 import { LicenseSection, UpdatesSection } from "../PermissionsUpdatesLicenseSections";
+import { ProSection } from "../ProSection";
 import { PILL_POSITIONS, PillStylePicker, type PreviewTheme } from "../PillStylePicker";
 import { Disclosure, TabLead, type TabProps } from "./shared";
 import { HiddenSettingsLine } from "../../screens/polish/advanced/HiddenSettingsLine";
@@ -124,6 +125,11 @@ export function SystemTab(props: SystemTabProps) {
       >
         <SystemAdvanced {...props} viaCommand={viaCommand} />
       </Disclosure>
+
+      {/* Plan, prices and subscription state. Above About because a user who
+          is looking for it looks here first, and a user who is not can scroll
+          past one section. */}
+      <ProSection />
 
       <h2 className="tt-eyebrow" style={{ margin: "8px 0 10px" }}>About</h2>
       <UpdatesSection />

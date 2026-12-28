@@ -107,6 +107,10 @@ function backend(opts: Opts = {}) {
     const args = (raw ?? {}) as Record<string, unknown>;
     if (fail[cmd]) throw { code: "E_USER", message: fail[cmd] };
     switch (cmd) {
+      case "get_feature_access":
+        // Per-app styles are a Pro feature; this suite exercises the unlocked
+        // path, so the gate answers allowed.
+        return { tier: "pro", status: "active", allowed: { style_per_app_routing: true } };
       case "get_style_categories":
         if (opts.failLoad) throw new Error(opts.failLoad);
         return view(s);

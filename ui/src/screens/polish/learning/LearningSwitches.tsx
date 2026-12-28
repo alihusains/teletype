@@ -22,6 +22,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { Toggle } from "../../../settings/primitives";
+import { ProLock } from "../../../components/ProLock";
+import { FEATURES, useFeatureAccess } from "../../../lib/featureAccess";
 import { WriteFailed } from "../../../components/StateRows";
 import { useWrites } from "../../../lib/writeGuard";
 import type { Resource } from "../../../lib/writeGuard";
@@ -75,8 +77,14 @@ const TERMS_KEY = "learnTerminology";
 
 export function LearningSwitches({ profile }: { profile: Resource<Profile> }) {
   const writes = useWrites();
+  const gate = useFeatureAccess();
   const p = profile.data;
   if (!p) return null;
+  // The learning loop is a Pro feature. A Free user keeps manual corrections
+  // (that row stays free); this switch is where the paid loop begins.
+  if (!gate.loading && !gate.allowed(FEATURES.learningLoop)) {
+    return <ProLock feature="learning_loop" />;
+  }
 
   const saving = writes.busy(MASTER_KEY) || writes.busy(TERMS_KEY);
 
